@@ -27,6 +27,7 @@ WHISPEER_CONTAINER_NAME ?= $(TEST_CONTAINER)
 WHISPEER_BROWSER ?= chromium
 WHISPEER_HEADED ?= 1
 WHISPEER_SLOWMO_MS ?= 150
+WHISPEER_HUMAN_SLOWMO_MS ?= 700
 WHISPEER_TIMEOUT_MS ?= 4000
 WHISPEER_STEP_DELAY_MS ?= 2000
 WHISPEER_E2E_START_AT ?=
@@ -34,6 +35,8 @@ WHISPEER_E2E_STOP_AFTER ?=
 WHISPEER_PRESERVE_STATE ?= 0
 PYTEST_ARGS ?=
 EFFECTIVE_WHISPEER_HEADED := $(if $(filter --headless,$(MAKECMDGOALS)),0,$(WHISPEER_HEADED))
+EFFECTIVE_WHISPEER_HEADED := $(if $(filter --human,$(MAKECMDGOALS)),1,$(EFFECTIVE_WHISPEER_HEADED))
+EFFECTIVE_WHISPEER_SLOWMO_MS := $(if $(filter --human,$(MAKECMDGOALS)),$(WHISPEER_HUMAN_SLOWMO_MS),$(WHISPEER_SLOWMO_MS))
 
 BROADLINK_RM4_MINI_IP ?= 192.168.1.7
 BROADLINK_RM4_PRO_IP ?= 192.168.1.8
@@ -46,21 +49,27 @@ BACKEND_MARK_EXPR := not integration and not e2e and not rf_fast
 FRONTEND_PYTEST_TARGETS := tests/test_websocket_integration.py tests/test_whispeer_rspec.py
 FRONTEND_MARK_EXPR := integration or e2e or rf_fast
 
-.PHONY: help install setup setup-dev setup-test setup_broadlink dev r test test_backend test_frontend test_frontend_dev --headless \
+
+.PHONY: help install setup setup-dev setup-test setup_broadlink configure-dev-runtime dev r l test test_backend test_frontend test_frontend_dev --headless --human \
 	hass-dev hass-test wait-dev wait-test stop-dev stop-test refresh-seed \
 	clean-test-state
 
 --headless:
 	@:
 
+--human:
+	@:
+
 help:
 	@printf "Available targets:\n"
 	@printf "  make setup              Prepare seeded dev/test Home Assistant runtimes\n"
 	@printf "  make dev                Recreate and start the development Home Assistant\n"
-	@printf "  make r                  Alias for restarting the development Home Assistant\n"
+	@printf "  make r                  Restart hass-dev if it exists, otherwise create it\n"
+	@printf "  make l                  Follow logs from hass-dev\n"
 	@printf "  make test               Run the full backend + websocket + one-tab Playwright flow\n"
 	@printf "  make test_backend       Run the backend-only pytest flow\n"
 	@printf "  make test_frontend      Run websocket integration + one-tab RSpec-style E2E against hass-test\n"
+	@printf "                         Pass -- --human to run headed with slower motion for manual following\n"
 	@printf "  make test_frontend_dev  Run websocket integration + one-tab RSpec-style E2E against hass-dev\n"
 	@printf "  make setup_broadlink    Override Broadlink IPs in the dev runtime\n"
 	@printf "  make refresh-seed       Refresh the committed seed from $(DEV_CONTAINER)\n"
@@ -134,14 +143,32 @@ hass-test: install
 wait-dev: install
 	$(PYTHON) scripts/wait_for_homeassistant.py --base-url http://localhost:$(DEV_PORT) --container-name $(DEV_CONTAINER)
 
+configure-dev-runtime: install
+	WHISPEER_BASE_URL=http://localhost:$(DEV_PORT) \
+	WHISPEER_WS_URL=ws://localhost:$(DEV_PORT)/api/websocket \
+	WHISPEER_CONTAINER_NAME=$(DEV_CONTAINER) \
+	WHISPEER_TIMEOUT_MS=$(WHISPEER_TIMEOUT_MS) \
+	$(PYTHON) scripts/configure_dev_ble_dummy.py
+
 wait-test: install
 	$(PYTHON) scripts/wait_for_homeassistant.py --base-url http://localhost:$(TEST_PORT) --container-name $(TEST_CONTAINER)
 
 dev: install
 	$(MAKE) hass-dev
 	$(MAKE) wait-dev
+	$(MAKE) configure-dev-runtime
 
-r: dev
+r: install
+	@if [ -n "$$(docker ps -aq -f name=^/$(DEV_CONTAINER)$$)" ]; then \
+		docker restart $(DEV_CONTAINER); \
+	else \
+		$(MAKE) hass-dev; \
+	fi
+	$(MAKE) wait-dev
+	$(MAKE) configure-dev-runtime
+
+l:
+	@docker logs -f $(DEV_CONTAINER)
 
 clean-test-state:
 	rm -f .pytest-cache/whispeer-storage-state.json
@@ -158,7 +185,7 @@ test_frontend: install
 	WHISPEER_CONTAINER_NAME=$(TEST_CONTAINER) \
 	WHISPEER_BROWSER=$(WHISPEER_BROWSER) \
 	WHISPEER_HEADED=$(EFFECTIVE_WHISPEER_HEADED) \
-	WHISPEER_SLOWMO_MS=$(WHISPEER_SLOWMO_MS) \
+	WHISPEER_SLOWMO_MS=$(EFFECTIVE_WHISPEER_SLOWMO_MS) \
 	WHISPEER_TIMEOUT_MS=$(WHISPEER_TIMEOUT_MS) \
 	WHISPEER_STEP_DELAY_MS=$(WHISPEER_STEP_DELAY_MS) \
 	WHISPEER_E2E_START_AT="$(WHISPEER_E2E_START_AT)" \
@@ -170,12 +197,13 @@ test_frontend: install
 test_frontend_dev: install
 	$(MAKE) hass-dev
 	$(MAKE) wait-dev
+	$(MAKE) configure-dev-runtime
 	WHISPEER_BASE_URL=http://localhost:$(DEV_PORT) \
 	WHISPEER_WS_URL=ws://localhost:$(DEV_PORT)/api/websocket \
 	WHISPEER_CONTAINER_NAME=$(DEV_CONTAINER) \
 	WHISPEER_BROWSER=$(WHISPEER_BROWSER) \
 	WHISPEER_HEADED=$(EFFECTIVE_WHISPEER_HEADED) \
-	WHISPEER_SLOWMO_MS=$(WHISPEER_SLOWMO_MS) \
+	WHISPEER_SLOWMO_MS=$(EFFECTIVE_WHISPEER_SLOWMO_MS) \
 	WHISPEER_TIMEOUT_MS=$(WHISPEER_TIMEOUT_MS) \
 	WHISPEER_STEP_DELAY_MS=$(WHISPEER_STEP_DELAY_MS) \
 	WHISPEER_E2E_START_AT="$(WHISPEER_E2E_START_AT)" \
@@ -186,12 +214,17 @@ test_frontend_dev: install
 
 test: install
 	@headless=0; \
+	human=0; \
 	for arg in $(MAKECMDGOALS) $(MAKEFLAGS); do \
 	  if [ "$$arg" = "--headless" ]; then headless=1; fi; \
+	  if [ "$$arg" = "--human" ]; then human=1; fi; \
 	done; \
 	if [ "$$headless" = "1" ]; then \
 	  $(MAKE) test_backend PYTEST_ARGS="$(PYTEST_ARGS)" WHISPEER_HEADED=0; \
 	  $(MAKE) test_frontend PYTEST_ARGS="$(PYTEST_ARGS)" WHISPEER_PRESERVE_STATE=0 WHISPEER_HEADED=0; \
+	elif [ "$$human" = "1" ]; then \
+	  $(MAKE) test_backend PYTEST_ARGS="$(PYTEST_ARGS)"; \
+	  $(MAKE) test_frontend PYTEST_ARGS="$(PYTEST_ARGS)" WHISPEER_PRESERVE_STATE=0 WHISPEER_HEADED=1 WHISPEER_SLOWMO_MS=$(WHISPEER_HUMAN_SLOWMO_MS); \
 	else \
 	  $(MAKE) test_backend PYTEST_ARGS="$(PYTEST_ARGS)"; \
 	  $(MAKE) test_frontend PYTEST_ARGS="$(PYTEST_ARGS)" WHISPEER_PRESERVE_STATE=0; \

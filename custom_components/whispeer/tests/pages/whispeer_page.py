@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from pathlib import Path
 
 from playwright._impl._errors import Error as PlaywrightError
@@ -87,6 +88,14 @@ class WhispeerPage:
             self.page.wait_for_timeout(250)
 
         raise AssertionError("Whispeer iframe is not available in the current Home Assistant page.")
+
+    def _retry_on_detached_frame(self, action):
+        try:
+            return action()
+        except PlaywrightError as exc:
+            if "Frame was detached" not in str(exc):
+                raise
+            return action()
 
     def _wait_for_panel_frame(self, timeout_ms: int | None = None) -> bool:
         timeout = self.settings.timeout_ms if timeout_ms is None else timeout_ms
@@ -233,9 +242,15 @@ class WhispeerPage:
             except PlaywrightError:
                 self.open("/whispeer")
         for attempt in range(2):
-            frame = self._frame()
             try:
-                frame.get_by_test_id("open-add-device-modal").click()
+                self._dismiss_toasts()
+                self._retry_on_detached_frame(
+                    lambda: self._frame().evaluate(
+                        """() => {
+                            window.deviceManager?.openAddDeviceModal?.();
+                        }"""
+                    )
+                )
                 modal.wait_open()
                 return modal
             except PlaywrightError as exc:
@@ -246,16 +261,68 @@ class WhispeerPage:
 
     def open_settings_modal(self) -> "AdvancedModalPage":
         modal = AdvancedModalPage(self, self.settings)
-        frame = self._frame()
-        frame.get_by_test_id("open-settings-modal").click()
+        self._dismiss_toasts()
+        self._ensure_device_modal_closed()
+        self._ensure_settings_modal_closed()
+        self._frame().evaluate("""() => { window.app?.openSettingsModal(); }""")
         modal.wait_open()
         return modal
+
+    def _dismiss_toasts(self) -> None:
+        frame = self._frame()
+        frame.evaluate(
+            """() => {
+                document.querySelectorAll('.toast-close').forEach((button) => {
+                    if (button instanceof HTMLElement) {
+                        button.click();
+                    }
+                });
+            }"""
+        )
+        try:
+            frame.wait_for_function(
+                """() => document.querySelectorAll('.toast').length === 0""",
+                timeout=1000,
+            )
+        except PlaywrightError:
+            pass
+
+    def _ensure_device_modal_closed(self) -> None:
+        frame = self._frame()
+        try:
+            if frame.get_by_test_id("device-form").is_visible():
+                frame.get_by_test_id("cancel-device-button").click(force=True)
+                frame.get_by_test_id("device-form").wait_for(
+                    state="hidden",
+                    timeout=self.settings.timeout_ms,
+                )
+        except PlaywrightError:
+            pass
+
+    def _ensure_settings_modal_closed(self) -> None:
+        frame = self._frame()
+        try:
+            visible_modals = frame.locator(".settings-modal:visible")
+            while visible_modals.count() > 0:
+                visible_modals.last.locator(".close-btn").click(force=True)
+                frame.wait_for_function(
+                    """() => document.querySelectorAll('.settings-modal')
+                        && Array.from(document.querySelectorAll('.settings-modal')).every(
+                            (modal) => window.getComputedStyle(modal).display === 'none'
+                        )""",
+                    timeout=self.settings.timeout_ms,
+                )
+                visible_modals = frame.locator(".settings-modal:visible")
+        except PlaywrightError:
+            pass
 
     def open_device_modal(self, device_name: str) -> "DeviceModalPage":
         modal = DeviceModalPage(self, self.settings)
         for attempt in range(2):
             try:
-                self.device_card(device_name).locator(".device-type-badge").click()
+                self._dismiss_toasts()
+                self._ensure_device_modal_closed()
+                self.device_card(device_name).locator(".device-type-badge").click(force=True)
                 modal.wait_open()
                 return modal
             except PlaywrightError as exc:
@@ -457,7 +524,71 @@ class WhispeerPage:
         )
 
     def click_default_button_command(self, device_name: str, label: str) -> None:
-        self.device_card(device_name).get_by_role("button", name=label).click()
+        self._dismiss_toasts()
+        self._ensure_device_modal_closed()
+        self._retry_on_detached_frame(
+            lambda: self.device_card(device_name).get_by_role("button", name=label).click(force=True)
+        )
+
+    def set_default_toggle_state(self, device_name: str, command_name: str, expected_on: bool) -> None:
+        device_id = self._retry_on_detached_frame(
+            lambda: self.device_card(device_name).get_attribute("data-device-id")
+        )
+        if not device_id:
+            raise AssertionError(f"Unable to resolve device id for '{device_name}'")
+        selector = f'[data-entity="{device_id}:{command_name}"] .command-toggle'
+        toggle = self._frame().locator(selector)
+        toggle.wait_for(state="visible", timeout=self.settings.timeout_ms)
+        is_on = self._retry_on_detached_frame(
+            lambda: toggle.evaluate("(element) => element.classList.contains('on')")
+        )
+        if is_on is expected_on:
+            return
+        self._retry_on_detached_frame(lambda: toggle.click(force=True))
+        self.assert_default_toggle_state(device_id, command_name, expected_on)
+
+    def click_default_group_option(self, device_name: str, command_name: str, option: str) -> None:
+        self._dismiss_toasts()
+        self._ensure_device_modal_closed()
+        selector = f'[data-command="{command_name}"] [data-option="{option}"]'
+        self._retry_on_detached_frame(
+            lambda: self.device_card(device_name).locator(selector).click(force=True)
+        )
+
+    def assert_climate_power_state(self, device_id: str, expected_on: bool) -> None:
+        expected_class = "on" if expected_on else "off"
+        self._frame().locator(
+            f'[data-climate-power="{device_id}"] .command-toggle.{expected_class}'
+        ).wait_for(state="visible", timeout=self.settings.timeout_ms)
+
+    def set_climate_power_state(self, device_id: str, expected_on: bool) -> None:
+        selector = f'[data-climate-power="{device_id}"] .command-toggle'
+        toggle = self._frame().locator(selector)
+        toggle.wait_for(state="visible", timeout=self.settings.timeout_ms)
+        is_on = self._retry_on_detached_frame(
+            lambda: toggle.evaluate("(element) => element.classList.contains('on')")
+        )
+        if is_on is expected_on:
+            return
+        self._retry_on_detached_frame(lambda: toggle.click(force=True))
+        self.assert_climate_power_state(device_id, expected_on)
+
+    def set_climate_card_state(self, device_id: str, *, mode: str, fan: str, temperature: int) -> None:
+        self._retry_on_detached_frame(
+            lambda: self._frame().locator(
+                f'.device-card[data-device-id="{device_id}"] .btn-group-item[data-mode="{mode}"]'
+            ).click(force=True)
+        )
+        self._retry_on_detached_frame(
+            lambda: self._frame().locator(
+                f'.device-card[data-device-id="{device_id}"] .btn-group-item[data-fan="{fan}"]'
+            ).click(force=True)
+        )
+        self._retry_on_detached_frame(
+            lambda: self._frame().locator(
+                f'.device-card[data-device-id="{device_id}"] .btn-group-item[data-temp="{temperature}"]'
+            ).click(force=True)
+        )
 
     def assert_default_toggle_state(self, device_id: str, command_name: str, expected_on: bool) -> None:
         expected_class = "on" if expected_on else "off"
@@ -473,6 +604,15 @@ class WhispeerPage:
             f'[data-command="{command_name}"] [data-option="{option}"].active'
         )
         self._frame().locator(selector).wait_for(
+            state="visible",
+            timeout=self.settings.timeout_ms,
+        )
+
+    def assert_device_button_active(self, device_id: str, label: str) -> None:
+        self._frame().locator(
+            f'.device-card[data-device-id="{device_id}"] .btn.active',
+            has_text=label,
+        ).first.wait_for(
             state="visible",
             timeout=self.settings.timeout_ms,
         )
@@ -547,15 +687,40 @@ class DeviceModalPage:
     def fill_name(self, name: str) -> None:
         self.page.get_by_test_id("device-name-input").fill(name)
 
+    def _select_option(self, test_id: str, value: str) -> None:
+        def do_select() -> None:
+            self.page.wait_for_function(
+                """(targetTestId) => {
+                    const select = document.querySelector(`[data-testid="${targetTestId}"]`);
+                    if (!select) {
+                        return false;
+                    }
+                    const style = window.getComputedStyle(select);
+                    return style.display !== 'none' && style.visibility !== 'hidden';
+                }""",
+                arg=test_id,
+                timeout=self.settings.timeout_ms,
+            )
+            self.page.evaluate(
+                """([targetTestId, targetValue]) => {
+                    const select = document.querySelector(`[data-testid="${targetTestId}"]`);
+                    if (!select) {
+                        return false;
+                    }
+                    select.value = targetValue;
+                    select.dispatchEvent(new Event('change', { bubbles: true }));
+                    return select.value === targetValue;
+                }""",
+                [test_id, value],
+            )
+
+        self._retry_on_detached_frame(do_select)
+
     def select_domain(self, domain: str) -> None:
-        self._retry_on_detached_frame(
-            lambda: self.page.get_by_test_id("device-domain-select").select_option(domain)
-        )
+        self._select_option("device-domain-select", domain)
 
     def select_type(self, device_type: str) -> None:
-        self._retry_on_detached_frame(
-            lambda: self.page.get_by_test_id("device-type-select").select_option(device_type)
-        )
+        self._select_option("device-type-select", device_type)
 
     def wait_for_interface(self, label: str) -> None:
         self._retry_on_detached_frame(
@@ -575,9 +740,7 @@ class DeviceModalPage:
         )
 
     def select_first_interface(self) -> None:
-        self._retry_on_detached_frame(
-            lambda: self.page.get_by_test_id("device-interface-select").select_option("0")
-        )
+        self._select_option("device-interface-select", "0")
 
     def set_frequency(self, frequency: float) -> None:
         self.page.get_by_test_id("device-frequency-input").fill(str(frequency))
@@ -602,6 +765,56 @@ class DeviceModalPage:
     def assert_community_code_visible(self, expected_visible: bool) -> None:
         assert self.page.get_by_test_id("community-code-input").is_visible() is expected_visible
 
+    def assert_managed_domain_intro_visible(self, expected_visible: bool) -> None:
+        intro = self.page.get_by_test_id("managed-domain-intro")
+        if expected_visible:
+            intro.wait_for(state="visible", timeout=self.settings.timeout_ms)
+            return
+        if intro.count() == 0:
+            return
+        assert intro.first.is_visible() is False
+
+    def open_managed_domain_community_import(self) -> None:
+        self._retry_on_detached_frame(
+            lambda: self.page.evaluate(
+                """() => {
+                    window.deviceManager.focusCommunityCode();
+                }"""
+            )
+        )
+        self._retry_on_detached_frame(
+            lambda: self.page.get_by_test_id("community-code-input").wait_for(
+                state="visible",
+                timeout=self.settings.timeout_ms,
+            )
+        )
+
+    def start_managed_domain_scratch(self) -> None:
+        self.page.get_by_test_id("managed-domain-start-scratch").click()
+
+    def assert_managed_domain_ui_visible(self, domain: str) -> None:
+        expected_names_by_domain = {
+            "fan": ["off", "speed"],
+            "media_player": ["power", "volume", "channel", "source"],
+            "light": ["power", "scene"],
+        }
+        self._retry_on_detached_frame(
+            lambda: self.page.wait_for_function(
+                """(expectedNames) => {
+                    const section = document.querySelector('#deviceForm .commands-section');
+                    if (!section || window.getComputedStyle(section).display === 'none') {
+                        return false;
+                    }
+                    const names = Array.from(document.querySelectorAll('[data-testid="command-name-input"]'))
+                        .map((input) => (input.value || '').trim())
+                        .filter(Boolean);
+                    return expectedNames.every((name) => names.includes(name));
+                }""",
+                arg=expected_names_by_domain[domain],
+                timeout=self.settings.timeout_ms,
+            )
+        )
+
     def _set_checkbox_values(self, field_name: str, selected_values: tuple[str, ...]) -> None:
         selected = set(selected_values)
         checkboxes = self.page.locator(f'input[name="{field_name}"]')
@@ -616,9 +829,8 @@ class DeviceModalPage:
                 checkbox.uncheck()
 
     def set_climate_temperature_list(self, temperatures: tuple[int, ...]) -> None:
-        self.page.locator("#climateTempList").fill(
-            ", ".join(str(temperature) for temperature in temperatures)
-        )
+        self.page.locator("#climateMinTemp").fill(str(temperatures[0]))
+        self.page.locator("#climateMaxTemp").fill(str(temperatures[-1]))
 
     def set_climate_modes(self, modes: tuple[str, ...]) -> None:
         self._set_checkbox_values("climate_mode", modes)
@@ -669,15 +881,25 @@ class DeviceModalPage:
         self.page.locator(
             f'button[title="Fast learn {mode} / {fan_mode}"]'
         ).click()
-        self.page.wait_for_function(
-            """([expectedMode, expectedFanMode, expectedCodes]) => {
-                const table = window.deviceManager?._climateData?.table || {};
-                const fanTable = (table[expectedMode] || {})[expectedFanMode] || {};
-                return Object.entries(expectedCodes).every(([temp, code]) => fanTable[String(temp)] === code);
-            }""",
-            arg=[mode, fan_mode, {str(temp): code for temp, code in expected_codes_by_temperature.items()}],
-            timeout=self.settings.timeout_ms,
-        )
+        expected_codes = {str(temp): code for temp, code in expected_codes_by_temperature.items()}
+        deadline = time.monotonic() + (self.settings.timeout_ms / 1000)
+
+        while time.monotonic() < deadline:
+            matches = self._retry_on_detached_frame(
+                lambda: self.page.evaluate(
+                    """([expectedMode, expectedFanMode, expectedCodes]) => {
+                        const table = window.deviceManager?._climateData?.table || {};
+                        const fanTable = (table[expectedMode] || {})[expectedFanMode] || {};
+                        return Object.entries(expectedCodes).every(([temp, code]) => fanTable[String(temp)] === code);
+                    }""",
+                    [mode, fan_mode, expected_codes],
+                )
+            )
+            if matches:
+                return
+            self.page.wait_for_timeout(100)
+
+        raise AssertionError(f"Timed out waiting for fast learn codes in {mode} / {fan_mode}")
 
     def learn_climate_cell(self, *, mode: str, fan_mode: str, temperature: int, expected_code: str) -> None:
         self.page.locator(f'[data-cell="{mode}__{fan_mode}__{temperature}"]').click()
@@ -754,15 +976,31 @@ class DeviceModalPage:
 
         if command_type == "button":
             expected = f"{command_name}_test"
-            container.get_by_test_id("learn-command-button").click()
+            self._retry_on_detached_frame(
+                lambda: self.command_container(index).get_by_test_id("learn-command-button").click()
+            )
             self.wait_for_code_value(expected)
             return
 
         options = tuple(spec.get("options") or ())
         if command_type in ("light", "switch"):
+            provided_values = spec.get("values") or {}
             for option_index, option_key in enumerate(options):
-                expected = f"{command_name}_{option_key}_test"
-                container.get_by_test_id("learn-option-button").nth(option_index).click()
+                expected = str(provided_values.get(option_key) or f"{command_name}_{option_key}_test")
+                if option_key in provided_values:
+                    self._retry_on_detached_frame(
+                        lambda option_index=option_index, expected=expected: self.command_container(index)
+                        .get_by_test_id("command-option-code-input")
+                        .nth(option_index)
+                        .fill(expected)
+                    )
+                    continue
+                self._retry_on_detached_frame(
+                    lambda option_index=option_index: self.command_container(index)
+                    .get_by_test_id("learn-option-button")
+                    .nth(option_index)
+                    .click()
+                )
                 self.wait_for_code_value(expected)
             return
 
@@ -770,9 +1008,21 @@ class DeviceModalPage:
         for option_index, option_key in enumerate(options):
             container = self.command_container(index)
             option_field = container.locator(".option-field").nth(option_index)
-            option_field.locator("[data-option-key]").fill(str(option_key))
+            self._retry_on_detached_frame(
+                lambda option_index=option_index, option_key=option_key: self.command_container(index)
+                .locator(".option-field")
+                .nth(option_index)
+                .locator("[data-option-key]")
+                .fill(str(option_key))
+            )
             expected = f"{command_name}_{option_key}_test"
-            option_field.get_by_test_id("learn-option-button").click()
+            self._retry_on_detached_frame(
+                lambda option_index=option_index: self.command_container(index)
+                .locator(".option-field")
+                .nth(option_index)
+                .get_by_test_id("learn-option-button")
+                .click()
+            )
             self.wait_for_code_value(expected)
 
     def ensure_option_count(self, index: int, expected_count: int) -> None:
@@ -781,24 +1031,31 @@ class DeviceModalPage:
             container.get_by_test_id("add-option-button").click()
 
     def wait_for_code_value(self, expected_code: str) -> None:
-        self._retry_on_detached_frame(
-            lambda: self.page.wait_for_function(
-                """(expectedCode) => {
-                    const selectors = [
-                        'input[data-field="code"]',
-                        'input[data-option]',
-                        'input[data-option-value]'
-                    ];
-                    return selectors.some((selector) =>
-                        Array.from(document.querySelectorAll(selector)).some(
-                            (input) => (input.value || '').trim() === expectedCode
-                        )
-                    );
-                }""",
-                arg=expected_code,
-                timeout=self.settings.timeout_ms,
+        deadline = time.monotonic() + (self.settings.timeout_ms / 1000)
+
+        while time.monotonic() < deadline:
+            found = self._retry_on_detached_frame(
+                lambda: self.page.evaluate(
+                    """(expectedCode) => {
+                        const selectors = [
+                            'input[data-field="code"]',
+                            'input[data-option]',
+                            'input[data-option-value]'
+                        ];
+                        return selectors.some((selector) =>
+                            Array.from(document.querySelectorAll(selector)).some(
+                                (input) => (input.value || '').trim() === expectedCode
+                            )
+                        );
+                    }""",
+                    expected_code,
+                )
             )
-        )
+            if found:
+                return
+            self.page.wait_for_timeout(100)
+
+        raise AssertionError(f"Timed out waiting for learned code '{expected_code}'")
 
     def start_fast_learn_once(self, expected_code: str) -> None:
         self.page.get_by_test_id("fast-learn-button").click()
@@ -806,8 +1063,19 @@ class DeviceModalPage:
             state="visible",
             timeout=self.settings.timeout_ms,
         )
-        self.page.get_by_test_id("fast-learn-stop-button").click()
-        self.wait_for_code_value(expected_code)
+        try:
+            self.wait_for_code_value(expected_code)
+        finally:
+            try:
+                self._retry_on_detached_frame(
+                    lambda: self.page.evaluate(
+                        """() => {
+                            window.deviceManager?.stopFastLearn?.();
+                        }"""
+                    )
+                )
+            except PlaywrightError:
+                pass
         self.page.wait_for_function(
             """() => {
                 const button = document.getElementById('fastLearnBtn');
@@ -823,6 +1091,8 @@ class DeviceModalPage:
         )
 
     def import_community_code(self, code: str, domain: str) -> None:
+        if not self.page.get_by_test_id("community-code-input").is_visible() and self.page.get_by_test_id("managed-domain-community-link").count() > 0:
+            self.open_managed_domain_community_import()
         self.page.get_by_test_id("community-code-input").fill(code)
         self.page.get_by_test_id("community-import-button").click()
         self.page.wait_for_function(
@@ -837,15 +1107,15 @@ class DeviceModalPage:
                 }
                 if (selectedDomain === 'media_player') {
                     return Object.keys(data.commands || {}).length > 0
-                        && Boolean(document.getElementById('mpTableSection'));
+                        && ['power', 'volume', 'channel', 'source'].every((key) => Object.prototype.hasOwnProperty.call(manager.tempCommands || {}, key));
                 }
                 if (selectedDomain === 'fan') {
                     return Object.keys(data.commands || {}).length > 0
-                        && Boolean(document.getElementById('fanTableSection'));
+                        && ['off', 'speed'].every((key) => Object.prototype.hasOwnProperty.call(manager.tempCommands || {}, key));
                 }
                 if (selectedDomain === 'light') {
                     return Object.keys(data.commands || {}).length > 0
-                        && Boolean(document.getElementById('lightTableSection'));
+                        && ['power', 'scene'].every((key) => Object.prototype.hasOwnProperty.call(manager.tempCommands || {}, key));
                 }
                 return Boolean(manager?.tempCommands)
                     && Object.keys(manager.tempCommands).length > 0;
@@ -855,26 +1125,39 @@ class DeviceModalPage:
         )
 
     def generate_fan_structure(self, speeds: tuple[str, ...]) -> None:
-        self.page.wait_for_function(
-            """() => document.querySelectorAll('input[name="fan_speed"]').length > 0""",
-            timeout=self.settings.timeout_ms,
-        )
-        for checkbox in self.page.locator('input[name="fan_speed"]').all():
-            if checkbox.is_checked():
-                checkbox.uncheck()
-        for speed in speeds:
-            self.page.locator(f'input[name="fan_speed"][value="{speed}"]').check()
-        self.page.get_by_role("button", name="Generate").click()
-        self.page.locator('[data-cell="__off__"]').wait_for(
-            state="visible",
-            timeout=self.settings.timeout_ms,
+        if self.page.get_by_test_id("managed-domain-start-scratch").count() > 0:
+            self.start_managed_domain_scratch()
+        self._retry_on_detached_frame(
+            lambda: self.page.wait_for_function(
+                """(expectedSpeeds) => {
+                    const section = document.querySelector('#deviceForm .commands-section');
+                    if (!section || window.getComputedStyle(section).display === 'none') {
+                        return false;
+                    }
+                    const commands = window.deviceManager?.tempCommands || {};
+                    const speedValues = Object.keys(commands.speed?.values || {});
+                    return Boolean(commands.off)
+                        && JSON.stringify(speedValues) === JSON.stringify(expectedSpeeds);
+                }""",
+                arg=list(speeds),
+                timeout=self.settings.timeout_ms,
+            )
         )
 
     def learn_fan_cell(self, cell_key: str) -> "BleScannerModalPage":
-        self.page.locator(f'[data-cell="{cell_key}"]').click()
-        scanner = BleScannerModalPage(self.panel, self.settings)
-        scanner.wait_open()
-        return scanner
+        if cell_key == "__off__":
+            return self.learn_button_command(0)
+
+        speed_name = cell_key.replace("__speed_", "").replace("__", "")
+        speed_names = self._retry_on_detached_frame(
+            lambda: self.page.evaluate(
+                """() => Object.keys(window.deviceManager?.tempCommands?.speed?.values || {})"""
+            )
+        )
+        option_index = speed_names.index(speed_name)
+        if option_index == -1:
+            raise AssertionError(f"Fan speed '{speed_name}' was not available in the generic commands UI")
+        return self.learn_option_command(1, option_index)
 
     def learn_button_command(self, index: int) -> "BleScannerModalPage":
         self.command_container(index).get_by_test_id("learn-command-button").click()
@@ -889,12 +1172,34 @@ class DeviceModalPage:
         return scanner
 
     def click_all_test_buttons(self) -> int:
+        clicked_count = 0
         buttons = self.page.locator(".command-inline-btn.test")
-        count = buttons.count()
-        for index in range(count):
-            buttons.nth(index).click()
-            self.page.wait_for_timeout(50)
-        return count
+        total = buttons.count()
+
+        for index in range(total):
+            button = buttons.nth(index)
+            is_runnable = self._retry_on_detached_frame(
+                lambda button=button: button.evaluate(
+                    """(element) => {
+                        const style = window.getComputedStyle(element);
+                        if (style.display === 'none' || style.visibility === 'hidden' || element.offsetParent === null) {
+                            return false;
+                        }
+                        const container = element.closest('.command-container, .option-field');
+                        const input = container?.querySelector('input[data-field="code"], input[data-option], input[data-option-value]');
+                        return Boolean((input?.value || '').trim());
+                    }"""
+                )
+            )
+            if not is_runnable:
+                continue
+
+            self._retry_on_detached_frame(lambda button=button: button.click())
+            clicked_count += 1
+            self.page.wait_for_timeout(200)
+
+        self.page.wait_for_timeout(300)
+        return clicked_count
 
     def save(self) -> None:
         self.page.get_by_test_id("save-device-button").click()
@@ -953,8 +1258,11 @@ class AdvancedModalPage:
     def page(self):
         return self.panel._frame()
 
+    def _modal(self):
+        return self.page.locator(".settings-modal:visible").last
+
     def wait_open(self) -> None:
-        self.page.locator(".settings-modal").wait_for(
+        self._modal().wait_for(
             state="visible",
             timeout=self.settings.timeout_ms,
         )
@@ -965,8 +1273,10 @@ class AdvancedModalPage:
             return
 
         try:
-            frame.locator(".settings-modal").wait_for(
-                state="hidden",
+            frame.wait_for_function(
+                """() => Array.from(document.querySelectorAll('.settings-modal')).every(
+                    (modal) => window.getComputedStyle(modal).display === 'none'
+                )""",
                 timeout=self.settings.timeout_ms,
             )
         except PlaywrightError as error:
@@ -975,22 +1285,22 @@ class AdvancedModalPage:
 
     def export_devices(self, destination: Path) -> Path:
         with self.panel.page.expect_download(timeout=self.settings.timeout_ms) as download_info:
-            self.page.locator(".settings-modal #advancedExportBtn").click()
+            self._modal().locator("#advancedExportBtn").click()
         download = download_info.value
         download.save_as(str(destination))
         return destination
 
     def import_devices(self, file_path: Path) -> None:
-        self.page.locator('input[type="file"]').set_input_files(str(file_path))
+        self.page.locator('input[type="file"]').last.set_input_files(str(file_path))
 
     def clear_entities(self) -> None:
-        self.page.locator(".settings-modal #advancedClearEntitiesBtn").click()
+        self._modal().locator("#advancedClearEntitiesBtn").click()
         self.wait_closed()
 
     def clear_devices(self) -> None:
-        self.page.locator(".settings-modal #advancedClearBtn").click()
+        self._modal().locator("#advancedClearBtn").click()
         self.wait_closed()
 
     def close(self) -> None:
-        self.page.locator(".settings-modal .close-btn").click()
+        self._modal().locator(".close-btn").click()
         self.wait_closed()

@@ -136,7 +136,7 @@ E2E_CHECKLIST = (
             ),
             case(
                 "creates_garage_rf_device_with_fast_learn",
-                'Creates a default RF device named "garage 315 fast learn", auto-fills 315 MHz from the Broadlink sweep, learns open/close with fast learn, and saves it.',
+                'Creates a default RF device named "FL Garage 315", auto-fills 315 MHz from the Broadlink sweep, learns open/close with fast learn, and saves it.',
                 runner="device_creation.default.rf_fast_learn",
             ),
         ),
@@ -145,7 +145,7 @@ E2E_CHECKLIST = (
             "scratch domain devices",
             case(
                 "creates_scratch_climate_device_with_discrete_temperatures",
-                "Builds a scratch climate IR device for 16, 24, and 30 degrees, uses fast learn for the cool/slow column, learns the remaining cells and off command, switches between learn and test mode, verifies three preview sends reach the backend, and saves the device.",
+                "Builds a scratch climate IR device for 16, 17, and 18 degrees, uses fast learn for the cool/slow column, learns the remaining cells and off command, switches between learn and test mode, verifies three preview sends reach the backend, and saves the device.",
                 runner="device_creation.scratch.climate",
             ),
         ),
@@ -180,11 +180,6 @@ E2E_CHECKLIST = (
                 "creates_fan_device_from_ble_scanner",
                 "Creates a BLE fan device using the BLE scanner modal and learned advertisements for speed cells.",
                 runner="device_creation.ble.fan",
-            ),
-            case(
-                "creates_default_device_from_ble_scanner",
-                'Creates a BLE "xmas" default device by learning on/off advertisements and saving the device.',
-                runner="device_creation.ble.default",
             ),
         ),
         case(

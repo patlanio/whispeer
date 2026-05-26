@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import time
 
 from playwright._impl._errors import TimeoutError as PlaywrightTimeoutError
 
@@ -119,3 +120,145 @@ class HomeAssistantOtherDevicesPage:
             "button",
             name=re.compile(re.escape(label), re.IGNORECASE),
         ).first.click()
+
+    def _control_name_pattern(self, device_name: str, entity_label: str):
+        return re.compile(
+            rf"(?=.*{re.escape(device_name)})(?=.*{re.escape(entity_label)})",
+            re.IGNORECASE,
+        )
+
+    def _combobox(self, device_name: str, entity_label: str):
+        selector = (
+            f'[role="combobox"][aria-label*="{device_name}"][aria-label*="{entity_label}"], '
+            f'input[role="combobox"][aria-label*="{device_name}"][aria-label*="{entity_label}"]'
+        )
+        return self._first_existing_locator(
+            self.page.locator(selector),
+            self.page.get_by_role(
+                "combobox",
+                name=self._control_name_pattern(device_name, entity_label),
+            ),
+        )
+
+    def _spinbutton(self, device_name: str, entity_label: str):
+        selector = (
+            f'[role="spinbutton"][aria-label*="{device_name}"][aria-label*="{entity_label}"], '
+            f'input[role="spinbutton"][aria-label*="{device_name}"][aria-label*="{entity_label}"], '
+            f'[role="slider"][aria-label*="{device_name}"][aria-label*="{entity_label}"], '
+            f'input[role="slider"][aria-label*="{device_name}"][aria-label*="{entity_label}"]'
+        )
+        return self._first_existing_locator(
+            self.page.locator(selector),
+            self.page.get_by_role(
+                "spinbutton",
+                name=self._control_name_pattern(device_name, entity_label),
+            ),
+            self.page.get_by_role(
+                "slider",
+                name=self._control_name_pattern(device_name, entity_label),
+            ),
+        )
+
+    def _switch(self, device_name: str, entity_label: str):
+        if entity_label.strip().lower() == device_name.strip().lower():
+            selector = f'ha-switch[aria-label*="{device_name}"]'
+        else:
+            selector = f'ha-switch[aria-label*="{device_name}"][aria-label*="{entity_label}"]'
+        return self._first_existing_locator(
+            self.page.locator(selector),
+            self.page.get_by_role(
+                "switch",
+                name=self._control_name_pattern(device_name, entity_label),
+            ),
+        )
+
+    def assert_switch_state(self, device_name: str, entity_label: str, expected_on: bool) -> None:
+        switch = self._switch(device_name, entity_label)
+        if switch is None:
+            raise AssertionError(
+                f"Unable to find switch control for '{device_name}' / '{entity_label}'"
+            )
+        switch.wait_for(state="visible", timeout=self.settings.timeout_ms)
+        deadline = time.monotonic() + (self.settings.timeout_ms / 1000)
+        while time.monotonic() < deadline:
+            try:
+                is_on = switch.evaluate(
+                    """(element) => {
+                        if (typeof element.checked === 'boolean') {
+                            return element.checked;
+                        }
+                        if (element.hasAttribute('checked')) {
+                            return true;
+                        }
+                        return String(element.getAttribute('aria-checked')) === 'true';
+                    }"""
+                )
+            except Exception:
+                is_on = False
+            if bool(is_on) is expected_on:
+                return
+            self.page.wait_for_timeout(100)
+        raise AssertionError(
+            f"Timed out waiting for switch '{device_name}' / '{entity_label}' to become {expected_on}"
+        )
+
+    def assert_combobox_value(self, device_name: str, entity_label: str, expected_value: str) -> None:
+        combobox = self._combobox(device_name, entity_label)
+        if combobox is None:
+            raise AssertionError(
+                f"Unable to find combobox control for '{device_name}' / '{entity_label}'"
+            )
+        combobox.wait_for(state="visible", timeout=self.settings.timeout_ms)
+        deadline = time.monotonic() + (self.settings.timeout_ms / 1000)
+        expected = str(expected_value).lower()
+        while time.monotonic() < deadline:
+            try:
+                value = combobox.evaluate(
+                    """(element) => {
+                        return String(
+                            element.value ??
+                            element.getAttribute('value') ??
+                            element.textContent ??
+                            ''
+                        );
+                    }"""
+                )
+            except Exception:
+                value = ""
+            if str(value).strip().lower() == expected:
+                return
+            self.page.wait_for_timeout(100)
+        raise AssertionError(
+            f"Timed out waiting for combobox '{device_name}' / '{entity_label}' to become '{expected_value}'"
+        )
+
+    def assert_spinbutton_value(self, device_name: str, entity_label: str, expected_value: int) -> None:
+        spinbutton = self._spinbutton(device_name, entity_label)
+        if spinbutton is None:
+            raise AssertionError(
+                f"Unable to find spinbutton control for '{device_name}' / '{entity_label}'"
+            )
+        spinbutton.wait_for(state="visible", timeout=self.settings.timeout_ms)
+        deadline = time.monotonic() + (self.settings.timeout_ms / 1000)
+        expected = str(expected_value)
+        while time.monotonic() < deadline:
+            try:
+                value = spinbutton.evaluate(
+                    """(element) => {
+                        return String(
+                            element.getAttribute('aria-valuenow') ??
+                            element.value ??
+                            element.getAttribute('value') ??
+                            element.textContent ??
+                            ''
+                        );
+                    }"""
+                )
+            except Exception:
+                value = ""
+            if str(value).strip() in {expected, f"{expected}.0"}:
+                return
+            self.page.wait_for_timeout(100)
+        raise AssertionError(
+            f"Timed out waiting for spinbutton '{device_name}' / '{entity_label}' to become '{expected_value}'"
+        )

@@ -62,6 +62,8 @@ make test_frontend -- --headless
 make test_frontend_dev
 ```
 
+When you run `make dev`, `make r`, or `make test_frontend_dev`, the workspace now also calls a development-only helper that checks whether Home Assistant can see a real BLE adapter. If none is available, it injects a dummy BLE interface plus benign BLE scan / emit overrides through the test harness so the panel stays usable on machines like macOS hosts without native container BLE access.
+
 If you want to run the Python commands directly instead of `make`, create the repository virtual environment and install dependencies first:
 
 ```bash

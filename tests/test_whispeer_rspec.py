@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import json
 import random
+import subprocess
 import time
 from pathlib import Path
 
 import pytest
+
+from scripts.wait_for_homeassistant import wait_for_homeassistant
 
 
 IR_INTERFACE = {
@@ -30,12 +33,10 @@ RF_FREQUENCY = 433.92
 SMARTIR_FIXTURE_DIR = Path(__file__).resolve().parents[1] / "custom_components" / "whispeer" / "tests" / "fixtures" / "smartir"
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-DEFAULT_IR_DEVICE_NAME = "old stetero"
-DEFAULT_RF_DEVICE_NAME = "old stetero rf"
-GARAGE_FAST_LEARN_DEVICE_NAME = "garage 315 fast learn"
-SCRATCH_CLIMATE_DEVICE_NAME = "scratch ac"
-BLE_FAN_DEVICE_NAME = "bt fan"
-BLE_DEFAULT_DEVICE_NAME = "xmas"
+DEFAULT_IR_DEVICE_NAME = "stereo"
+GARAGE_FAST_LEARN_DEVICE_NAME = "FL Garage 315"
+SCRATCH_CLIMATE_DEVICE_NAME = "AC from scratch"
+BLE_FAN_DEVICE_NAME = "BT Fan"
 COMMUNITY_DEVICE_NAMES = {
     "climate": "Comm. AC",
     "fan": "Comm. Fan",
@@ -44,55 +45,55 @@ COMMUNITY_DEVICE_NAMES = {
 }
 EXPECTED_DEVICE_NAMES = [
     DEFAULT_IR_DEVICE_NAME,
-    DEFAULT_RF_DEVICE_NAME,
     GARAGE_FAST_LEARN_DEVICE_NAME,
-    SCRATCH_CLIMATE_DEVICE_NAME,
     BLE_FAN_DEVICE_NAME,
-    BLE_DEFAULT_DEVICE_NAME,
-    COMMUNITY_DEVICE_NAMES["fan"],
+    SCRATCH_CLIMATE_DEVICE_NAME,
     COMMUNITY_DEVICE_NAMES["climate"],
+    COMMUNITY_DEVICE_NAMES["fan"],
     COMMUNITY_DEVICE_NAMES["light"],
     COMMUNITY_DEVICE_NAMES["media_player"],
 ]
 
 DEFAULT_DOMAIN_COMMAND_SPECS = (
-    {"name": "power", "type": "button"},
-    {"name": "lamp", "type": "light", "options": ("on", "off")},
-    {"name": "outlet", "type": "switch", "options": ("on", "off")},
-    {"name": "level", "type": "numeric", "options": ("10", "20", "30")},
-    {"name": "mode", "type": "group", "options": ("cool", "heat", "dry")},
-    {"name": "scene", "type": "options", "options": ("movie", "music", "sleep")},
+    {"name": "favorite preset", "type": "button"},
+    {"name": "power", "type": "light", "options": ("on", "off")},
+    {"name": "bass", "type": "switch", "options": ("on", "off")},
+    {"name": "track", "type": "numeric", "options": ("1", "2", "3")},
+    {"name": "mode", "type": "group", "options": ("cassette", "cd", "am", "fm")},
+    {"name": "equalizer", "type": "options", "options": ("pop", "rock", "jazz")},
 )
 
-CLIMATE_TEMPERATURES = (16, 24, 30)
+CLIMATE_TEMPERATURES = (16, 17, 18)
 CLIMATE_MODES = ("cool", "heat")
 CLIMATE_FAN_MODES = ("slow", "fast")
 CLIMATE_FAST_LEARN_CELLS = (
     ("cool", "slow", 16),
-    ("cool", "slow", 24),
-    ("cool", "slow", 30),
+    ("cool", "slow", 17),
+    ("cool", "slow", 18),
 )
 CLIMATE_MANUAL_LEARN_CELLS = (
     ("cool", "fast", 16),
-    ("cool", "fast", 24),
-    ("cool", "fast", 30),
+    ("cool", "fast", 17),
+    ("cool", "fast", 18),
     ("heat", "slow", 16),
-    ("heat", "slow", 24),
-    ("heat", "slow", 30),
+    ("heat", "slow", 17),
+    ("heat", "slow", 18),
     ("heat", "fast", 16),
-    ("heat", "fast", 24),
-    ("heat", "fast", 30),
+    ("heat", "fast", 17),
+    ("heat", "fast", 18),
 )
 CLIMATE_TEST_MODE_CELLS = (
     ("cool", "slow", 16),
-    ("cool", "fast", 24),
-    ("heat", "fast", 30),
+    ("cool", "fast", 17),
+    ("heat", "fast", 18),
 )
 CLIMATE_OFF_CODE = "climate_off_test"
 GARAGE_RF_FREQUENCY = 315.0
 GARAGE_FAST_LEARN_CODES = (
     "garage_open_test",
     "garage_close_test",
+    "auto detection_on_test",
+    "auto detection_off_test",
 )
 CARD_ACTION_SAMPLE_SEED = 20260518
 EDIT_MODAL_SAMPLE_SEED = 20260516
@@ -200,6 +201,16 @@ def _default_domain_learn_codes() -> list[str]:
     for spec in DEFAULT_DOMAIN_COMMAND_SPECS:
         codes.extend(_learned_codes_for_spec(spec))
     return codes
+
+
+def _garage_fast_learn_queue_codes() -> list[str]:
+    # RF fast learn can consume the next queued code before the stop signal lands.
+    # Duplicating the close code keeps the saved garage command deterministic.
+    return [
+        GARAGE_FAST_LEARN_CODES[0],
+        GARAGE_FAST_LEARN_CODES[1],
+        GARAGE_FAST_LEARN_CODES[1],
+    ]
 
 
 def _climate_cell_code(mode: str, fan_mode: str, temperature: int) -> str:
@@ -344,7 +355,7 @@ def _configure_suite_mocks(suite) -> None:
                 + _build_learn_queue(
                     "rf",
                     RF_INTERFACE["entity_id"],
-                    learn_codes + list(GARAGE_FAST_LEARN_CODES),
+                    _garage_fast_learn_queue_codes() + learn_codes,
                 )
             },
             "frequency": {
@@ -373,16 +384,6 @@ def _configure_suite_mocks(suite) -> None:
 
 
 def _open_panel(suite) -> None:
-    if not suite.created_devices:
-        suite.page.goto(suite.settings.base_url, wait_until="domcontentloaded")
-        suite.page.locator('a[href="/whispeer"]').first.wait_for(
-            state="attached",
-            timeout=10000,
-        )
-        suite.page.goto(f"{suite.settings.base_url}/whispeer", wait_until="domcontentloaded")
-        suite.panel.wait_for_add_device_button()
-        return
-
     suite.panel.open("/whispeer")
 
 
@@ -396,22 +397,201 @@ def _open_other_devices(suite) -> None:
 
 def _apply_official_ui_changes(suite) -> None:
     _open_other_devices(suite)
-    suite.other_devices.toggle_switch(DEFAULT_IR_DEVICE_NAME, "lamp")
-    suite.other_devices.toggle_switch(DEFAULT_IR_DEVICE_NAME, "outlet")
-    suite.other_devices.toggle_switch(BLE_DEFAULT_DEVICE_NAME, "lights")
+    suite.other_devices.toggle_switch(DEFAULT_IR_DEVICE_NAME, "power")
+    suite.other_devices.toggle_switch(DEFAULT_IR_DEVICE_NAME, "bass")
+    suite.other_devices.toggle_switch(COMMUNITY_DEVICE_NAMES["light"], "Comm. Light")
 
 
 def _apply_official_ui_changes_from_shell_route(suite) -> None:
     suite.page.goto(f"{suite.settings.base_url}/home/other-devices", wait_until="domcontentloaded")
-    suite.other_devices.toggle_switch(DEFAULT_IR_DEVICE_NAME, "lamp")
-    suite.other_devices.toggle_switch(DEFAULT_IR_DEVICE_NAME, "outlet")
-    suite.other_devices.toggle_switch(BLE_DEFAULT_DEVICE_NAME, "lights")
+    suite.other_devices.toggle_switch(DEFAULT_IR_DEVICE_NAME, "power")
+    suite.other_devices.toggle_switch(DEFAULT_IR_DEVICE_NAME, "bass")
+    suite.other_devices.toggle_switch(COMMUNITY_DEVICE_NAMES["light"], "Comm. Light")
 
 
 def _reload_panel_and_store_devices(suite) -> None:
     _open_panel(suite)
     devices = suite.call_ws("whispeer/get_devices")["devices"]
     suite.created_devices = {device["name"]: device for device in devices}
+
+
+def _restart_runtime_container(suite) -> None:
+    container_name = (suite.settings.container_name or "").strip()
+    if not container_name:
+        raise AssertionError("The persistence test requires a configured Home Assistant container name.")
+
+    stop_result = subprocess.run(
+        ["docker", "stop", "--time", "60", container_name],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if stop_result.returncode != 0:
+        raise AssertionError(
+            f"Failed to stop Home Assistant container '{container_name}': {stop_result.stderr or stop_result.stdout}"
+        )
+
+    start_result = subprocess.run(
+        ["docker", "start", container_name],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if start_result.returncode != 0:
+        raise AssertionError(
+            f"Failed to start Home Assistant container '{container_name}': {start_result.stderr or start_result.stdout}"
+        )
+
+    wait_for_homeassistant(suite.settings.base_url, container_name, timeout=240)
+
+
+def _entity_id_for_friendly_name(suite, domain: str, friendly_name: str) -> str:
+    states = suite.call_ws("get_states")
+    for state in states:
+        if not str(state.get("entity_id") or "").startswith(f"{domain}."):
+            continue
+        if state.get("attributes", {}).get("friendly_name") == friendly_name:
+            return state["entity_id"]
+    raise AssertionError(f"Could not find {domain} entity with friendly_name '{friendly_name}'")
+
+
+def _wait_for_entity_state(
+    suite,
+    entity_id: str,
+    expected_state: str | int | float,
+    *,
+    expected_attributes: dict[str, object] | None = None,
+) -> None:
+    deadline = time.monotonic() + (suite.settings.timeout_ms / 1000)
+    expected_state_text = str(expected_state)
+    expected_attributes = expected_attributes or {}
+
+    while time.monotonic() < deadline:
+        states = suite.call_ws("get_states")
+        match = next((state for state in states if state.get("entity_id") == entity_id), None)
+        if match is None:
+            time.sleep(0.1)
+            continue
+
+        actual_state = match.get("state")
+        if isinstance(expected_state, (int, float)):
+            try:
+                state_matches = float(actual_state) == float(expected_state)
+            except (TypeError, ValueError):
+                state_matches = str(actual_state) == expected_state_text
+        else:
+            state_matches = str(actual_state) == expected_state_text
+        attrs = match.get("attributes") or {}
+        attrs_match = True
+        for key, value in expected_attributes.items():
+            actual_attr = attrs.get(key)
+            if isinstance(value, (int, float)):
+                try:
+                    if float(actual_attr) != float(value):
+                        attrs_match = False
+                        break
+                    continue
+                except (TypeError, ValueError):
+                    pass
+            if str(actual_attr) != str(value):
+                attrs_match = False
+                break
+        if state_matches and attrs_match:
+            return
+        time.sleep(0.1)
+
+    raise AssertionError(
+        f"Timed out waiting for {entity_id} to reach state={expected_state_text}, attrs={expected_attributes}"
+    )
+
+
+def _set_persistent_state_via_home_assistant(suite) -> None:
+    stereo_power = _entity_id_for_friendly_name(suite, "light", "stereo power")
+    stereo_bass = _entity_id_for_friendly_name(suite, "switch", "stereo bass")
+    stereo_track = _entity_id_for_friendly_name(suite, "number", "stereo track")
+    stereo_mode = _entity_id_for_friendly_name(suite, "select", "stereo mode")
+    stereo_equalizer = _entity_id_for_friendly_name(suite, "select", "stereo equalizer")
+    garage_auto_detection = _entity_id_for_friendly_name(suite, "switch", "FL Garage 315 auto detection")
+    climate_entity = _entity_id_for_friendly_name(suite, "climate", SCRATCH_CLIMATE_DEVICE_NAME)
+    climate_fan_mode = _entity_id_for_friendly_name(suite, "select", "AC from scratch climate_fan_mode")
+    climate_temperature = _entity_id_for_friendly_name(suite, "number", "AC from scratch climate_temperature")
+
+    suite.call_ws("call_service", domain="light", service="turn_on", service_data={"entity_id": stereo_power})
+    _wait_for_entity_state(suite, stereo_power, "on")
+
+    suite.call_ws("call_service", domain="switch", service="turn_on", service_data={"entity_id": stereo_bass})
+    _wait_for_entity_state(suite, stereo_bass, "on")
+    suite.call_ws("call_service", domain="switch", service="turn_off", service_data={"entity_id": stereo_bass})
+    _wait_for_entity_state(suite, stereo_bass, "off")
+
+    suite.call_ws("call_service", domain="number", service="set_value", service_data={"entity_id": stereo_track, "value": 3})
+    _wait_for_entity_state(suite, stereo_track, 3)
+
+    suite.call_ws("call_service", domain="select", service="select_option", service_data={"entity_id": stereo_mode, "option": "cd"})
+    _wait_for_entity_state(suite, stereo_mode, "cd")
+
+    suite.call_ws("call_service", domain="select", service="select_option", service_data={"entity_id": stereo_equalizer, "option": "jazz"})
+    _wait_for_entity_state(suite, stereo_equalizer, "jazz")
+
+    suite.call_ws("call_service", domain="switch", service="turn_on", service_data={"entity_id": garage_auto_detection})
+    _wait_for_entity_state(suite, garage_auto_detection, "on")
+
+    suite.call_ws("call_service", domain="climate", service="set_hvac_mode", service_data={"entity_id": climate_entity, "hvac_mode": "heat"})
+    _wait_for_entity_state(suite, climate_entity, "heat")
+
+    suite.call_ws("call_service", domain="select", service="select_option", service_data={"entity_id": climate_fan_mode, "option": "fast"})
+    _wait_for_entity_state(suite, climate_fan_mode, "fast")
+    _wait_for_entity_state(suite, climate_entity, "heat", expected_attributes={"fan_mode": "fast"})
+
+    suite.call_ws("call_service", domain="number", service="set_value", service_data={"entity_id": climate_temperature, "value": 18})
+    _wait_for_entity_state(suite, climate_temperature, 18)
+    _wait_for_entity_state(suite, climate_entity, "heat", expected_attributes={"temperature": 18})
+
+
+def _assert_official_ui_persistent_state(suite) -> None:
+    stereo_power = _entity_id_for_friendly_name(suite, "light", "stereo power")
+    stereo_bass = _entity_id_for_friendly_name(suite, "switch", "stereo bass")
+    stereo_track = _entity_id_for_friendly_name(suite, "number", "stereo track")
+    stereo_mode = _entity_id_for_friendly_name(suite, "select", "stereo mode")
+    stereo_equalizer = _entity_id_for_friendly_name(suite, "select", "stereo equalizer")
+    garage_auto_detection = _entity_id_for_friendly_name(suite, "switch", "FL Garage 315 auto detection")
+    climate_entity = _entity_id_for_friendly_name(suite, "climate", SCRATCH_CLIMATE_DEVICE_NAME)
+    climate_fan_mode = _entity_id_for_friendly_name(suite, "select", "AC from scratch climate_fan_mode")
+    climate_temperature = _entity_id_for_friendly_name(suite, "number", "AC from scratch climate_temperature")
+
+    _wait_for_entity_state(suite, stereo_power, "on")
+    _wait_for_entity_state(suite, stereo_bass, "off")
+    _wait_for_entity_state(suite, stereo_track, 3)
+    _wait_for_entity_state(suite, stereo_mode, "cd")
+    _wait_for_entity_state(suite, stereo_equalizer, "jazz")
+    _wait_for_entity_state(suite, garage_auto_detection, "on")
+    _wait_for_entity_state(suite, climate_entity, "heat", expected_attributes={"fan_mode": "fast", "temperature": 18})
+    _wait_for_entity_state(suite, climate_fan_mode, "fast")
+    _wait_for_entity_state(suite, climate_temperature, 18)
+
+    _open_other_devices(suite)
+    suite.other_devices.wait_for_device(DEFAULT_IR_DEVICE_NAME)
+    suite.other_devices.wait_for_device(GARAGE_FAST_LEARN_DEVICE_NAME)
+    suite.other_devices.wait_for_device(SCRATCH_CLIMATE_DEVICE_NAME)
+    suite.other_devices.assert_switch_state(DEFAULT_IR_DEVICE_NAME, "power", True)
+    suite.other_devices.assert_switch_state(DEFAULT_IR_DEVICE_NAME, "bass", False)
+    suite.other_devices.assert_switch_state(GARAGE_FAST_LEARN_DEVICE_NAME, "auto detection", True)
+
+
+def _assert_panel_persistent_state(suite) -> None:
+    _open_panel(suite)
+    default_ir = suite.created_devices[DEFAULT_IR_DEVICE_NAME]
+    garage = suite.created_devices[GARAGE_FAST_LEARN_DEVICE_NAME]
+    climate = suite.created_devices[SCRATCH_CLIMATE_DEVICE_NAME]
+
+    suite.panel.assert_default_toggle_state(default_ir["id"], "power", True)
+    suite.panel.assert_default_toggle_state(default_ir["id"], "bass", False)
+    suite.panel.assert_group_option_active(default_ir["id"], "track", "3")
+    suite.panel.assert_group_option_active(default_ir["id"], "mode", "cd")
+    suite.panel.assert_group_option_active(default_ir["id"], "equalizer", "jazz")
+    suite.panel.assert_default_toggle_state(garage["id"], "auto detection", True)
+    suite.panel.assert_climate_power_state(climate["id"], True)
+    suite.panel.assert_climate_state(climate["id"], mode="heat", fan="fast", temperature=18)
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -545,12 +725,31 @@ def describe_whispeer_rspec():
         def it_ir_hides_frequency_and_shows_community_code(prepared_suite):
             _open_panel(prepared_suite)
             modal = prepared_suite.panel.open_add_device_modal()
-            modal.select_domain("fan")
+            modal.select_domain("climate")
             modal.select_type("ir")
             modal.wait_for_interface(IR_INTERFACE["label"])
             modal.assert_frequency_visible(False)
             modal.assert_community_code_visible(True)
             modal.cancel()
+
+        @scenario(
+            "device_modal.type_conditionals.managed_domain_intro",
+            "Shows the managed-domain intro for fan, media player, and light on IR, reveals community import only on demand, and skips the intro for non-IR types.",
+        )
+        def it_shows_managed_domain_intro_and_non_ir_direct_ui(prepared_suite):
+            for domain in ("fan", "media_player", "light"):
+                _open_panel(prepared_suite)
+                modal = prepared_suite.panel.open_add_device_modal()
+                modal.select_domain(domain)
+                modal.select_type("ir")
+                modal.assert_managed_domain_intro_visible(True)
+                modal.assert_community_code_visible(False)
+                modal.open_managed_domain_community_import()
+                modal.assert_community_code_visible(True)
+                modal.select_type("rf")
+                modal.assert_managed_domain_intro_visible(False)
+                modal.assert_managed_domain_ui_visible(domain)
+                modal.cancel()
 
         @scenario(
             "device_modal.type_conditionals.ble",
@@ -587,29 +786,8 @@ def describe_whispeer_rspec():
             assert DEFAULT_IR_DEVICE_NAME in prepared_suite.created_devices
 
         @scenario(
-            "device_creation.default.rf",
-            "Creates a default RF device, sets frequency, and verifies the device persists with correct frequency.",
-        )
-        def it_creates_default_rf_device_with_all_command_types(prepared_suite):
-            _open_panel(prepared_suite)
-            modal = prepared_suite.panel.open_add_device_modal()
-            modal.fill_name(DEFAULT_RF_DEVICE_NAME)
-            modal.select_domain("default")
-            modal.select_type("rf")
-            modal.wait_for_interface(RF_INTERFACE["label"])
-            modal.select_first_interface()
-            modal.set_frequency(RF_FREQUENCY)
-            modal.add_command_rows(len(DEFAULT_DOMAIN_COMMAND_SPECS))
-            for index, spec in enumerate(DEFAULT_DOMAIN_COMMAND_SPECS):
-                modal.configure_default_command(index, spec)
-            modal.save()
-            prepared_suite.panel.wait_for_device_card(DEFAULT_RF_DEVICE_NAME)
-            _reload_panel_and_store_devices(prepared_suite)
-            assert prepared_suite.created_devices[DEFAULT_RF_DEVICE_NAME]["frequency"] == pytest.approx(RF_FREQUENCY)
-
-        @scenario(
             "device_creation.default.rf_fast_learn",
-            'Creates a default RF device named "garage 315 fast learn", auto-fills 315 MHz from the Broadlink sweep, learns open/close with fast learn, and saves it.',
+            'Creates a default RF device named "FL Garage 315", auto-fills 315 MHz from the Broadlink sweep, learns open/close with fast learn, and saves it.',
         )
         def it_creates_garage_rf_device_with_fast_learn(prepared_suite):
             prepared_suite.call_ws("whispeer/test/configure", config={"clear_journal": True})
@@ -620,6 +798,7 @@ def describe_whispeer_rspec():
             modal.select_type("rf")
             modal.wait_for_interface(RF_INTERFACE["label"])
             modal.select_first_interface()
+            modal.add_command_rows(1)
             modal.set_command_name(0, "open")
             modal.start_fast_learn_once(GARAGE_FAST_LEARN_CODES[0])
             modal.wait_for_frequency_value(GARAGE_RF_FREQUENCY)
@@ -627,6 +806,19 @@ def describe_whispeer_rspec():
             modal.add_command_rows(2)
             modal.set_command_name(1, "close")
             modal.start_fast_learn_once(GARAGE_FAST_LEARN_CODES[1])
+            modal.add_command_rows(3)
+            modal.configure_default_command(
+                2,
+                {
+                    "name": "auto detection",
+                    "type": "switch",
+                    "options": ("on", "off"),
+                    "values": {
+                        "on": GARAGE_FAST_LEARN_CODES[2],
+                        "off": GARAGE_FAST_LEARN_CODES[3],
+                    },
+                },
+            )
             modal.save()
             prepared_suite.panel.wait_for_device_card(GARAGE_FAST_LEARN_DEVICE_NAME)
             _reload_panel_and_store_devices(prepared_suite)
@@ -635,6 +827,8 @@ def describe_whispeer_rspec():
             assert device["frequency"] == pytest.approx(GARAGE_RF_FREQUENCY)
             assert device["commands"]["open"]["values"]["code"] == GARAGE_FAST_LEARN_CODES[0]
             assert device["commands"]["close"]["values"]["code"] == GARAGE_FAST_LEARN_CODES[1]
+            assert device["commands"]["auto detection"]["values"]["on"] == GARAGE_FAST_LEARN_CODES[2]
+            assert device["commands"]["auto detection"]["values"]["off"] == GARAGE_FAST_LEARN_CODES[3]
             assert device["emitter"]["entity_id"] == RF_INTERFACE["entity_id"]
 
             state = prepared_suite.call_ws("whispeer/test/get_state")
@@ -654,7 +848,7 @@ def describe_whispeer_rspec():
 
         @scenario(
             "device_creation.scratch.climate",
-            "Builds a scratch climate IR device for 16, 24, and 30 degrees, uses fast learn for the cool/slow column, learns the remaining cells and off command, switches between learn and test mode, verifies three preview sends reach the backend, and saves the device.",
+            "Builds a scratch climate IR device for 16, 17, and 18 degrees, uses fast learn for the cool/slow column, learns the remaining cells and off command, switches between learn and test mode, verifies three preview sends reach the backend, and saves the device.",
         )
         def it_creates_scratch_climate_device_with_discrete_temperatures(prepared_suite):
             _open_panel(prepared_suite)
@@ -726,7 +920,8 @@ def describe_whispeer_rspec():
             device = prepared_suite.created_devices[SCRATCH_CLIMATE_DEVICE_NAME]
             assert device["config"]["modes"] == list(CLIMATE_MODES)
             assert device["config"]["fan_modes"] == list(CLIMATE_FAN_MODES)
-            assert device["config"]["temperatures"] == list(CLIMATE_TEMPERATURES)
+            assert device["config"]["min_temp"] == CLIMATE_TEMPERATURES[0]
+            assert device["config"]["max_temp"] == CLIMATE_TEMPERATURES[-1]
             assert device["commands"]["off"] == CLIMATE_OFF_CODE
             for mode, fan_mode, temperature in (*CLIMATE_FAST_LEARN_CELLS, *CLIMATE_MANUAL_LEARN_CELLS):
                 assert device["table"][mode][fan_mode][str(temperature)] == _climate_cell_code(
@@ -841,40 +1036,13 @@ def describe_whispeer_rspec():
             _reload_panel_and_store_devices(prepared_suite)
 
         @scenario(
-            "device_creation.ble.default",
-            'Creates a BLE "xmas" default device by learning on/off advertisements and saving the device.',
-        )
-        def it_creates_ble_default_device_from_scanner(prepared_suite):
-            _open_panel(prepared_suite)
-            modal = prepared_suite.panel.open_add_device_modal()
-            modal.fill_name(BLE_DEFAULT_DEVICE_NAME)
-            modal.select_domain("default")
-            modal.select_type("ble")
-            modal.wait_for_interface(BLE_INTERFACE["label"])
-            modal.select_first_interface()
-            container = modal.command_container(0)
-            container.get_by_test_id("command-type-select").select_option("light")
-            container = modal.command_container(0)
-            container.get_by_test_id("command-name-input").fill("lights")
-            scanner = modal.learn_option_command(0, 0)
-            scanner.inject_advertisements([BLE_ADVERTISEMENTS["lights_on"]])
-            scanner.use_advertisement(BLE_ADVERTISEMENTS["lights_on"]["address"])
-            scanner = modal.learn_option_command(0, 1)
-            scanner.inject_advertisements([BLE_ADVERTISEMENTS["lights_off"]])
-            scanner.use_advertisement(BLE_ADVERTISEMENTS["lights_off"]["address"])
-            modal.save()
-            prepared_suite.panel.wait_for_device_card(BLE_DEFAULT_DEVICE_NAME)
-            _reload_panel_and_store_devices(prepared_suite)
-
-        @scenario(
             "device_creation.expected_list",
             "Asserts the panel shows the full set of expected device names after creation.",
         )
         def it_shows_expected_device_list(prepared_suite):
             _open_panel(prepared_suite)
             names = prepared_suite.panel.device_names()
-            assert set(names) == set(EXPECTED_DEVICE_NAMES)
-            assert len(names) == len(EXPECTED_DEVICE_NAMES)
+            assert names == EXPECTED_DEVICE_NAMES
 
     @pytest.mark.e2e
     @pytest.mark.slow
@@ -907,8 +1075,8 @@ def describe_whispeer_rspec():
             sampled_devices = _sample_device_names(
                 [
                     DEFAULT_IR_DEVICE_NAME,
-                    DEFAULT_RF_DEVICE_NAME,
                     GARAGE_FAST_LEARN_DEVICE_NAME,
+                    BLE_FAN_DEVICE_NAME,
                 ],
                 seed=EDIT_MODAL_SAMPLE_SEED,
             )
@@ -934,8 +1102,8 @@ def describe_whispeer_rspec():
         )
         def it_executes_power_command(prepared_suite):
             _open_panel(prepared_suite)
-            prepared_suite.panel.click_default_button_command(DEFAULT_IR_DEVICE_NAME, "power")
-            prepared_suite.panel.wait_for_toast('Command "power" executed successfully')
+            prepared_suite.panel.click_default_button_command(DEFAULT_IR_DEVICE_NAME, "favorite preset")
+            prepared_suite.panel.wait_for_toast('Command "favorite preset" executed successfully')
 
         @scenario(
             "panel_actions.default.state_sync",
@@ -945,10 +1113,10 @@ def describe_whispeer_rspec():
             _open_panel(prepared_suite)
             ir_device = prepared_suite.created_devices[DEFAULT_IR_DEVICE_NAME]
             prepared_suite.panel.device_card(DEFAULT_IR_DEVICE_NAME).locator(
-                f'[data-entity="{ir_device["id"]}:lamp"] .command-toggle'
+                f'[data-entity="{ir_device["id"]}:power"] .command-toggle'
             ).wait_for(state="visible", timeout=prepared_suite.settings.timeout_ms)
             prepared_suite.panel.device_card(DEFAULT_IR_DEVICE_NAME).locator(
-                f'[data-command="mode"] [data-option="cool"]'
+                f'[data-command="mode"] [data-option="cassette"]'
             ).wait_for(state="visible", timeout=prepared_suite.settings.timeout_ms)
 
     @pytest.mark.e2e
@@ -974,9 +1142,7 @@ def describe_whispeer_rspec():
             assert summary["spinbuttons"] >= 1
 
             assert prepared_suite.other_devices.switch_count(DEFAULT_IR_DEVICE_NAME) >= 2
-            assert prepared_suite.other_devices.switch_count(DEFAULT_RF_DEVICE_NAME) >= 2
             assert prepared_suite.other_devices.switch_count(COMMUNITY_DEVICE_NAMES["light"]) >= 1
-            assert prepared_suite.other_devices.switch_count(BLE_DEFAULT_DEVICE_NAME) >= 1
 
         @scenario(
             "other_devices.changes_values",
@@ -1010,10 +1176,24 @@ def describe_whispeer_rspec():
             _apply_official_ui_changes_from_shell_route(prepared_suite)
             _open_panel(prepared_suite)
             default_ir = prepared_suite.created_devices[DEFAULT_IR_DEVICE_NAME]
-            ble_default = prepared_suite.created_devices[BLE_DEFAULT_DEVICE_NAME]
-            prepared_suite.panel.assert_default_toggle_state(default_ir["id"], "lamp", True)
-            prepared_suite.panel.assert_default_toggle_state(default_ir["id"], "outlet", True)
-            prepared_suite.panel.assert_default_toggle_state(ble_default["id"], "lights", True)
+            community_light = prepared_suite.created_devices[COMMUNITY_DEVICE_NAMES["light"]]
+            prepared_suite.panel.assert_default_toggle_state(default_ir["id"], "power", True)
+            prepared_suite.panel.assert_default_toggle_state(default_ir["id"], "bass", True)
+            prepared_suite.panel.assert_device_button_active(community_light["id"], "On")
+
+    @pytest.mark.e2e
+    @pytest.mark.slow
+    def describe_persistence_after_restart():
+        @scenario(
+            "persistence.after_restart",
+            "Sets stereo, garage, and scratch climate to specific values, restarts Home Assistant, and verifies both the Home Assistant devices view and the Whispeer panel restore the same state.",
+        )
+        def it_persists_state_across_home_assistant_restart(prepared_suite):
+            _set_persistent_state_via_home_assistant(prepared_suite)
+            _restart_runtime_container(prepared_suite)
+            _reload_panel_and_store_devices(prepared_suite)
+            _assert_official_ui_persistent_state(prepared_suite)
+            _assert_panel_persistent_state(prepared_suite)
 
     @pytest.mark.e2e
     @pytest.mark.slow

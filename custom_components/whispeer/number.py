@@ -112,6 +112,16 @@ class WhispeerNumber(WhispeerBaseEntity, NumberEntity):
         self._attr_native_step = 1.0
         self._attr_native_value = self._attr_native_min_value
 
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        last = await self.async_get_last_state()
+        if last is not None:
+            try:
+                self._attr_native_value = float(last.state)
+            except (TypeError, ValueError):
+                pass
+            self.async_write_ha_state()
+
     async def async_set_native_value(self, value: float) -> None:
         """Send the code for the selected numeric level."""
         key = str(int(value))
@@ -150,6 +160,7 @@ class WhispeerClimateTemperatureNumber(WhispeerBaseEntity, NumberEntity):
                 self._attr_native_value = float(last.state)
             except (TypeError, ValueError):
                 pass
+            self.async_write_ha_state()
 
     async def async_set_native_value(self, value: float) -> None:
         registry = er.async_get(self.hass)

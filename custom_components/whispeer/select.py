@@ -20,6 +20,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
+    CMD_TYPE_GROUP,
     CMD_TYPE_OPTIONS,
     DEVICE_DOMAIN_CLIMATE,
     DEVICE_DOMAIN_FAN,
@@ -55,6 +56,11 @@ async def async_setup_entry(
                 uid = f"whispeer_{device['id']}_{cmd_name}"
                 if uid not in registered:
                     result.append(WhispeerSelect(device, cmd_name, cmd_cfg, api))
+                    registered.add(uid)
+            elif cmd_cfg.get("type") == CMD_TYPE_GROUP:
+                uid = f"whispeer_{device['id']}_{cmd_name}"
+                if uid not in registered:
+                    result.append(WhispeerGroupSelect(device, cmd_name, cmd_cfg, api))
                     registered.add(uid)
 
         domain = device.get("domain")
@@ -156,9 +162,52 @@ class WhispeerSelect(WhispeerBaseEntity, SelectEntity):
         last = await self.async_get_last_state()
         if last is not None and last.state in self._attr_options:
             self._attr_current_option = last.state
+            self.async_write_ha_state()
 
     async def async_select_option(self, option: str) -> None:
         """Send the code for the selected option and update state optimistically."""
+        code = self._command_cfg.get("values", {}).get(option, "")
+        if code:
+            await self._async_send_code(code)
+        self._attr_current_option = option
+        self.async_write_ha_state()
+        self.hass.bus.async_fire("whispeer_state_update", {
+            "entity_id": self.entity_id,
+            "device_id": self._device_data["id"],
+            "command_name": self._command_name,
+            "state": option,
+            "type": "select",
+        })
+
+
+class WhispeerGroupSelect(WhispeerBaseEntity, SelectEntity):
+    """Stateful SelectEntity for 'group' commands.
+
+    Home Assistant already exposes the stateless button-per-option entities. This
+    companion select preserves the active option across restarts and lets the panel
+    restore the selected value from Home Assistant state.
+    """
+
+    def __init__(
+        self,
+        device_data: dict[str, Any],
+        command_name: str,
+        command_cfg: dict[str, Any],
+        api_client: Any,
+    ) -> None:
+        super().__init__(device_data, command_name, command_cfg, api_client)
+        values = command_cfg.get("values") or {}
+        self._attr_options = [str(key) for key in values]
+        self._attr_current_option = self._attr_options[0] if self._attr_options else None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        last = await self.async_get_last_state()
+        if last is not None and last.state in self._attr_options:
+            self._attr_current_option = last.state
+            self.async_write_ha_state()
+
+    async def async_select_option(self, option: str) -> None:
         code = self._command_cfg.get("values", {}).get(option, "")
         if code:
             await self._async_send_code(code)
@@ -204,6 +253,13 @@ class WhispeerMediaPlayerSourceSelect(WhispeerBaseEntity, SelectEntity):
         self._attr_options = [str(k) for k in self._sources.keys()]
         self._attr_current_option = self._attr_options[0] if self._attr_options else None
 
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        last = await self.async_get_last_state()
+        if last is not None and last.state in self._attr_options:
+            self._attr_current_option = last.state
+            self.async_write_ha_state()
+
     async def async_select_option(self, option: str) -> None:
         codes = self._sources.get(option)
         code_list = codes if isinstance(codes, list) else [codes]
@@ -233,6 +289,13 @@ class WhispeerFanSpeedSelect(WhispeerBaseEntity, SelectEntity):
         super().__init__(device_data, "fan_speed", {}, api_client)
         self._attr_options = [str(s) for s in speed_options]
         self._attr_current_option = self._attr_options[0] if self._attr_options else None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        last = await self.async_get_last_state()
+        if last is not None and last.state in self._attr_options:
+            self._attr_current_option = last.state
+            self.async_write_ha_state()
 
     async def async_select_option(self, option: str) -> None:
         commands = self._device_data.get("commands") or {}
@@ -281,6 +344,13 @@ class WhispeerClimateFanModeSelect(WhispeerBaseEntity, SelectEntity):
         super().__init__(device_data, "climate_fan_mode", {}, api_client)
         self._attr_options = [str(m) for m in fan_modes]
         self._attr_current_option = self._attr_options[0] if self._attr_options else None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        last = await self.async_get_last_state()
+        if last is not None and last.state in self._attr_options:
+            self._attr_current_option = last.state
+            self.async_write_ha_state()
 
     async def async_select_option(self, option: str) -> None:
         registry = er.async_get(self.hass)

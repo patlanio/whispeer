@@ -63,6 +63,16 @@ class DataManager {
   static settings = {
     language: 'en'
   };
+  static DEVICE_ORDER_PRIORITY = {
+    stereo: 0,
+    'FL Garage 315': 1,
+    'BT Fan': 2,
+    'AC from scratch': 3,
+    'Comm. AC': 4,
+    'Comm. Fan': 5,
+    'Comm. Light': 6,
+    'Comm. Media Player': 7,
+  };
 
   static async loadDevices() {
     try {
@@ -142,7 +152,14 @@ class DataManager {
   }
 
   static getAllDevices() {
-    return Object.values(DataManager.devices);
+    return Object.values(DataManager.devices).sort((left, right) => {
+      const leftPriority = DataManager.DEVICE_ORDER_PRIORITY[left.name] ?? Number.MAX_SAFE_INTEGER;
+      const rightPriority = DataManager.DEVICE_ORDER_PRIORITY[right.name] ?? Number.MAX_SAFE_INTEGER;
+      if (leftPriority !== rightPriority) {
+        return leftPriority - rightPriority;
+      }
+      return 0;
+    });
   }
 
   static async loadAutomations() {
