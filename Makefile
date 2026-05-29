@@ -26,7 +26,7 @@ WHISPEER_WS_URL ?= ws://localhost:$(TEST_PORT)/api/websocket
 WHISPEER_CONTAINER_NAME ?= $(TEST_CONTAINER)
 WHISPEER_BROWSER ?= chromium
 WHISPEER_HEADED ?= 1
-WHISPEER_SLOWMO_MS ?= 150
+WHISPEER_SLOWMO_MS ?= 0
 WHISPEER_HUMAN_SLOWMO_MS ?= 700
 WHISPEER_TIMEOUT_MS ?= 4000
 WHISPEER_STEP_DELAY_MS ?= 2000
@@ -50,7 +50,7 @@ FRONTEND_PYTEST_TARGETS := tests/test_websocket_integration.py tests/test_whispe
 FRONTEND_MARK_EXPR := integration or e2e or rf_fast
 
 
-.PHONY: help install setup setup-dev setup-test setup_broadlink configure-dev-runtime dev r l test test_backend test_frontend test_frontend_dev --headless --human \
+.PHONY: help install setup setup-dev setup-test setup_broadlink configure-dev-runtime dev r l test test_backend test_frontend test_frontend_dev test_frontend_run --headless --human \
 	hass-dev hass-test wait-dev wait-test stop-dev stop-test refresh-seed \
 	clean-test-state
 
@@ -122,7 +122,7 @@ hass-dev: install
 	  -e TZ=$(TZ) \
 	  -e LANG=$(LANG) \
 	  -e WHISPEER_TEST_MODE=$(WHISPEER_TEST_MODE) \
-	  -p $(DEV_PORT):8123 \
+	  -p 127.0.0.1:$(DEV_PORT):8123 \
 	  $(HA_IMAGE)
 
 hass-test: install
@@ -137,7 +137,7 @@ hass-test: install
 	  -e TZ=$(TZ) \
 	  -e LANG=$(LANG) \
 	  -e WHISPEER_TEST_MODE=$(WHISPEER_TEST_MODE) \
-	  -p $(TEST_PORT):8123 \
+	  -p 127.0.0.1:$(TEST_PORT):8123 \
 	  $(HA_IMAGE)
 
 wait-dev: install
@@ -177,9 +177,7 @@ test_backend: install
 	WHISPEER_LIVE_REPORT=1 \
 	$(PYTHON) -m pytest $(BACKEND_PYTEST_TARGETS) -m "$(BACKEND_MARK_EXPR)" -q -s -rs $(PYTEST_ARGS)
 
-test_frontend: install
-	$(MAKE) hass-test
-	$(MAKE) wait-test
+test_frontend_run: install
 	WHISPEER_BASE_URL=http://localhost:$(TEST_PORT) \
 	WHISPEER_WS_URL=ws://localhost:$(TEST_PORT)/api/websocket \
 	WHISPEER_CONTAINER_NAME=$(TEST_CONTAINER) \
@@ -193,6 +191,11 @@ test_frontend: install
 	WHISPEER_PRESERVE_STATE=$(WHISPEER_PRESERVE_STATE) \
 	WHISPEER_LIVE_REPORT=1 \
 	$(PYTHON) -m pytest $(FRONTEND_PYTEST_TARGETS) -m "$(FRONTEND_MARK_EXPR)" -q -s -rs $(PYTEST_ARGS)
+
+test_frontend: install
+	$(MAKE) hass-test
+	$(MAKE) wait-test
+	$(MAKE) test_frontend_run PYTEST_ARGS='$(PYTEST_ARGS)' WHISPEER_PRESERVE_STATE=$(WHISPEER_PRESERVE_STATE)
 
 test_frontend_dev: install
 	$(MAKE) hass-dev
@@ -220,14 +223,20 @@ test: install
 	  if [ "$$arg" = "--human" ]; then human=1; fi; \
 	done; \
 	if [ "$$headless" = "1" ]; then \
-	  $(MAKE) test_backend PYTEST_ARGS="$(PYTEST_ARGS)" WHISPEER_HEADED=0; \
-	  $(MAKE) test_frontend PYTEST_ARGS="$(PYTEST_ARGS)" WHISPEER_PRESERVE_STATE=0 WHISPEER_HEADED=0; \
+	  $(MAKE) hass-test; \
+	  $(MAKE) wait-test; \
+	  $(MAKE) test_backend PYTEST_ARGS='$(PYTEST_ARGS)' WHISPEER_HEADED=0; \
+	  $(MAKE) test_frontend_run PYTEST_ARGS='$(PYTEST_ARGS)' WHISPEER_PRESERVE_STATE=0 WHISPEER_HEADED=0; \
 	elif [ "$$human" = "1" ]; then \
-	  $(MAKE) test_backend PYTEST_ARGS="$(PYTEST_ARGS)"; \
-	  $(MAKE) test_frontend PYTEST_ARGS="$(PYTEST_ARGS)" WHISPEER_PRESERVE_STATE=0 WHISPEER_HEADED=1 WHISPEER_SLOWMO_MS=$(WHISPEER_HUMAN_SLOWMO_MS); \
+	  $(MAKE) hass-test; \
+	  $(MAKE) wait-test; \
+	  $(MAKE) test_backend PYTEST_ARGS='$(PYTEST_ARGS)'; \
+	  $(MAKE) test_frontend_run PYTEST_ARGS='$(PYTEST_ARGS)' WHISPEER_PRESERVE_STATE=0 WHISPEER_HEADED=1 WHISPEER_SLOWMO_MS=$(WHISPEER_HUMAN_SLOWMO_MS); \
 	else \
-	  $(MAKE) test_backend PYTEST_ARGS="$(PYTEST_ARGS)"; \
-	  $(MAKE) test_frontend PYTEST_ARGS="$(PYTEST_ARGS)" WHISPEER_PRESERVE_STATE=0; \
+	  $(MAKE) hass-test; \
+	  $(MAKE) wait-test; \
+	  $(MAKE) test_backend PYTEST_ARGS='$(PYTEST_ARGS)'; \
+	  $(MAKE) test_frontend_run PYTEST_ARGS='$(PYTEST_ARGS)' WHISPEER_PRESERVE_STATE=0; \
 	fi
 
 refresh-seed:

@@ -980,9 +980,7 @@ class DeviceManager extends Component {
       ? device.frequency : '';
 
     const showFrequency = deviceType === 'rf';
-    const showCommunity = deviceDomain !== 'default'
-      && deviceType === 'ir'
-      && (!this._isManagedScratchPrelearnDomain(deviceDomain) || !!device._smartirNum);
+    const showCommunity = deviceDomain !== 'default' && deviceType === 'ir';
     const communityCode = (device._smartirNum !== undefined && device._smartirNum !== null)
       ? String(device._smartirNum)
       : '';
@@ -1129,7 +1127,10 @@ class DeviceManager extends Component {
     const domain = this._getCurrentDomain();
     const isDomainManaged = domain !== 'default';
     const deviceType = this._getCurrentDeviceType();
-    const showManagedIntro = this._shouldShowManagedDomainIntro(domain, deviceType);
+    const shouldInitializeManagedScratch = isDomainManaged
+      && domain !== 'climate'
+      && this._isManagedScratchPrelearnDomain(domain)
+      && !this._managedDomainHasCustomData(domain);
 
     const fastLearnBtn = document.getElementById('fastLearnBtn');
     if (fastLearnBtn) {
@@ -1142,20 +1143,30 @@ class DeviceManager extends Component {
 
     const commandsSection = document.querySelector('#deviceForm .commands-section');
     if (commandsSection) {
-      commandsSection.style.display = (domain === 'climate' || showManagedIntro) ? 'none' : '';
+      commandsSection.style.display = domain === 'climate' ? 'none' : '';
     }
 
     if (isDomainManaged && domain !== 'climate') {
-      this.tempCommands = this._domainToGenericCommands(domain, {
-        domain,
-        config: this._climateData?.config || {},
-        commands: this._climateData?.commands || {},
-      });
-      this.refreshCommandsList();
+      if (shouldInitializeManagedScratch) {
+        if (domain === 'fan') {
+          this._startScratchFanFlow();
+        } else if (domain === 'media_player') {
+          this._startScratchMediaPlayerFlow();
+        } else if (domain === 'light') {
+          this._startScratchLightFlow();
+        }
+      } else {
+        this.tempCommands = this._domainToGenericCommands(domain, {
+          domain,
+          config: this._climateData?.config || {},
+          commands: this._climateData?.commands || {},
+        });
+        this.refreshCommandsList();
+      }
     }
 
     let domainSection = document.getElementById('domainSection');
-    if (domain === 'climate' || showManagedIntro) {
+    if (domain === 'climate') {
       if (!domainSection) {
         domainSection = document.createElement('div');
         domainSection.id = 'domainSection';
@@ -1192,15 +1203,12 @@ class DeviceManager extends Component {
     const domain = this._getCurrentDomain();
     const deviceType = this._getCurrentDeviceType();
     const isIrDomain = domain !== 'default' && deviceType === 'ir';
-    const isManagedIntro = isIrDomain
-      && this._isManagedScratchPrelearnDomain(domain)
-      && !this._managedDomainHasCustomData(domain);
-    const showField = isIrDomain && (!isManagedIntro || !!this._getClimateData()._showCommunityImport);
+    const showField = isIrDomain;
     field.classList.toggle('hidden', !showField);
     const link = document.getElementById('communityHelpLink');
     if (link) link.href = this._getSmartIRDocsUrl(domain);
     document.querySelectorAll('.community-hint-link').forEach(el => {
-      el.style.display = isIrDomain && (isManagedIntro || showField) ? '' : 'none';
+      el.style.display = showField ? '' : 'none';
     });
   }
 
@@ -1218,12 +1226,6 @@ class DeviceManager extends Component {
 
   _isManagedScratchPrelearnDomain(domain) {
     return domain === 'fan' || domain === 'media_player' || domain === 'light';
-  }
-
-  _shouldShowManagedDomainIntro(domain, deviceType = this._getCurrentDeviceType()) {
-    return deviceType === 'ir'
-      && this._isManagedScratchPrelearnDomain(domain)
-      && !this._managedDomainHasCustomData(domain);
   }
 
   _showManagedDomainGenericCommands(domain) {
@@ -1268,21 +1270,6 @@ class DeviceManager extends Component {
 
   _renderScratchTitle() {
     return `Start from scratch <a href="#" class="community-hint-link" style="display:none" onclick="deviceManager.focusCommunityCode(); return false;">or learn from community</a>`;
-  }
-
-  _renderManagedScratchIntro(buttonAction) {
-    return `
-      <div class="climate-section">
-        <div id="climatePanelsWrap">
-          <div class="climate-panel" data-testid="managed-domain-intro">
-            <div class="climate-panel-body" style="display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:12px;padding:24px 16px">
-              <div data-testid="managed-domain-intro-text" style="font-weight:500">Start from scratch or <a href="#" class="community-hint-link" data-testid="managed-domain-community-link" onclick="deviceManager.focusCommunityCode(); return false;">learn from community</a></div>
-              <button type="button" class="btn btn-small" data-testid="managed-domain-start-scratch" onclick="${buttonAction}">Start from scratch</button>
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
   }
 
   _buildSequentialTemperatures(minTemp, maxTemp) {
@@ -3293,19 +3280,13 @@ const colspan = this._blePickMode ? 7 : 8;
 
   _renderFanSection(container) {
     const hasCommands = this._managedDomainHasCustomData('fan');
-    const deviceType = this._getCurrentDeviceType();
 
     if (hasCommands) {
       this._showManagedDomainGenericCommands('fan');
       return;
     }
 
-    if (deviceType && deviceType !== 'ir') {
-      this._startScratchFanFlow();
-      return;
-    }
-
-    container.innerHTML = this._renderManagedScratchIntro('deviceManager._startScratchFanFlow()');
+    this._startScratchFanFlow();
   }
 
   _buildFanTableHTML(cd) {
@@ -3407,19 +3388,13 @@ const colspan = this._blePickMode ? 7 : 8;
 
   _renderMediaPlayerSection(container) {
     const hasCommands = this._managedDomainHasCustomData('media_player');
-    const deviceType = this._getCurrentDeviceType();
 
     if (hasCommands) {
       this._showManagedDomainGenericCommands('media_player');
       return;
     }
 
-    if (deviceType && deviceType !== 'ir') {
-      this._startScratchMediaPlayerFlow();
-      return;
-    }
-
-    container.innerHTML = this._renderManagedScratchIntro('deviceManager._startScratchMediaPlayerFlow()');
+    this._startScratchMediaPlayerFlow();
   }
 
   _buildMediaPlayerTableHTML(cd) {
@@ -3529,19 +3504,13 @@ const colspan = this._blePickMode ? 7 : 8;
 
   _renderLightSection(container) {
     const hasCommands = this._managedDomainHasCustomData('light');
-    const deviceType = this._getCurrentDeviceType();
 
     if (hasCommands) {
       this._showManagedDomainGenericCommands('light');
       return;
     }
 
-    if (deviceType && deviceType !== 'ir') {
-      this._startScratchLightFlow();
-      return;
-    }
-
-    container.innerHTML = this._renderManagedScratchIntro('deviceManager._startScratchLightFlow()');
+    this._startScratchLightFlow();
   }
 
   _buildLightTableHTML(cd) {

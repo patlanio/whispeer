@@ -765,15 +765,6 @@ class DeviceModalPage:
     def assert_community_code_visible(self, expected_visible: bool) -> None:
         assert self.page.get_by_test_id("community-code-input").is_visible() is expected_visible
 
-    def assert_managed_domain_intro_visible(self, expected_visible: bool) -> None:
-        intro = self.page.get_by_test_id("managed-domain-intro")
-        if expected_visible:
-            intro.wait_for(state="visible", timeout=self.settings.timeout_ms)
-            return
-        if intro.count() == 0:
-            return
-        assert intro.first.is_visible() is False
-
     def open_managed_domain_community_import(self) -> None:
         self._retry_on_detached_frame(
             lambda: self.page.evaluate(
@@ -788,9 +779,6 @@ class DeviceModalPage:
                 timeout=self.settings.timeout_ms,
             )
         )
-
-    def start_managed_domain_scratch(self) -> None:
-        self.page.get_by_test_id("managed-domain-start-scratch").click()
 
     def assert_managed_domain_ui_visible(self, domain: str) -> None:
         expected_names_by_domain = {
@@ -1125,8 +1113,6 @@ class DeviceModalPage:
         )
 
     def generate_fan_structure(self, speeds: tuple[str, ...]) -> None:
-        if self.page.get_by_test_id("managed-domain-start-scratch").count() > 0:
-            self.start_managed_domain_scratch()
         self._retry_on_detached_frame(
             lambda: self.page.wait_for_function(
                 """(expectedSpeeds) => {

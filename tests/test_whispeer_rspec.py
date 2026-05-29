@@ -4,6 +4,8 @@ import json
 import random
 import subprocess
 import time
+from urllib.error import URLError
+from urllib.request import urlopen
 from pathlib import Path
 
 import pytest
@@ -415,10 +417,27 @@ def _reload_panel_and_store_devices(suite) -> None:
     suite.created_devices = {device["name"]: device for device in devices}
 
 
+def _wait_for_runtime_unavailable(base_url: str, *, timeout: float = 30.0) -> None:
+    deadline = time.monotonic() + timeout
+    probe_url = f"{base_url}/manifest.json?ts={int(time.time() * 1000)}"
+
+    while time.monotonic() < deadline:
+        try:
+            with urlopen(probe_url, timeout=1.0) as response:
+                response.read(1)
+        except (TimeoutError, ConnectionError, OSError, URLError):
+            return
+        time.sleep(0.25)
+
+    raise AssertionError("Home Assistant never became unreachable after stopping the runtime container.")
+
+
 def _restart_runtime_container(suite) -> None:
     container_name = (suite.settings.container_name or "").strip()
     if not container_name:
         raise AssertionError("The persistence test requires a configured Home Assistant container name.")
+
+    print(f"[ INFO ] Restarting Home Assistant container '{container_name}'.")
 
     stop_result = subprocess.run(
         ["docker", "stop", "--time", "60", container_name],
@@ -431,6 +450,9 @@ def _restart_runtime_container(suite) -> None:
             f"Failed to stop Home Assistant container '{container_name}': {stop_result.stderr or stop_result.stdout}"
         )
 
+    print("[ INFO ] Waiting for Home Assistant to go offline.")
+    _wait_for_runtime_unavailable(suite.settings.base_url)
+
     start_result = subprocess.run(
         ["docker", "start", container_name],
         capture_output=True,
@@ -442,6 +464,7 @@ def _restart_runtime_container(suite) -> None:
             f"Failed to start Home Assistant container '{container_name}': {start_result.stderr or start_result.stdout}"
         )
 
+    print("[ INFO ] Waiting for Home Assistant to come back online.")
     wait_for_homeassistant(suite.settings.base_url, container_name, timeout=240)
 
 
@@ -734,21 +757,19 @@ def describe_whispeer_rspec():
 
         @scenario(
             "device_modal.type_conditionals.managed_domain_intro",
-            "Shows the managed-domain intro for fan, media player, and light on IR, reveals community import only on demand, and skips the intro for non-IR types.",
+            "Shows the managed-domain prebuilt form directly for fan, media player, and light, while keeping community import visible on IR only.",
         )
-        def it_shows_managed_domain_intro_and_non_ir_direct_ui(prepared_suite):
+        def it_shows_managed_domain_direct_ui(prepared_suite):
             for domain in ("fan", "media_player", "light"):
                 _open_panel(prepared_suite)
                 modal = prepared_suite.panel.open_add_device_modal()
                 modal.select_domain(domain)
                 modal.select_type("ir")
-                modal.assert_managed_domain_intro_visible(True)
-                modal.assert_community_code_visible(False)
-                modal.open_managed_domain_community_import()
+                modal.assert_managed_domain_ui_visible(domain)
                 modal.assert_community_code_visible(True)
                 modal.select_type("rf")
-                modal.assert_managed_domain_intro_visible(False)
                 modal.assert_managed_domain_ui_visible(domain)
+                modal.assert_community_code_visible(False)
                 modal.cancel()
 
         @scenario(
