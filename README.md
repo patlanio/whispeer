@@ -60,8 +60,28 @@ custom_components/whispeer/translations/nb.json
 
 - HACS summary card: [info.md](info.md)
 - Panel architecture notes: [custom_components/whispeer/panel/README.md](custom_components/whispeer/panel/README.md)
+- Test workflow notes: [custom_components/whispeer/tests/README.md](custom_components/whispeer/tests/README.md)
 - Contribution guide: [CONTRIBUTING.md](CONTRIBUTING.md)
 - Report issues: [GitHub Issues][issues]
+
+## Development Test Flow
+
+The repository test entrypoint is now a single command:
+
+```bash
+make test
+```
+
+That command runs the backend pytest suite first, then recreates the `hass-test` runtime and executes the websocket integration plus the one-window, one-tab Playwright flow against `http://localhost:8126`.
+
+Useful debug targets still exist when you need to isolate a layer:
+
+- `make test_backend` for backend-only pytest
+- `make test_frontend` for the full websocket + browser flow against `hass-test`
+- `make test_frontend -- --headless` for the same browser flow without opening Chromium
+- `make test_frontend_dev` for the same browser flow against `hass-dev`
+
+Because GNU Make treats `--headless` as a make option, pass it after `--` when you want the test targets to consume it.
 
 ## Known Limitations
 

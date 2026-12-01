@@ -106,6 +106,7 @@ class WhispeerSwitch(WhispeerBaseEntity, SwitchEntity):
         last = await self.async_get_last_state()
         if last is not None:
             self._attr_is_on = last.state == "on"
+            self.async_write_ha_state()
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Send the ON code and update state optimistically."""

@@ -6,6 +6,10 @@ import logging
 from typing import Any
 
 from homeassistant.components.fan import FanEntity, FanEntityFeature
+from homeassistant.util.percentage import (
+    ordered_list_item_to_percentage,
+    percentage_to_ordered_list_item,
+)
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
@@ -108,8 +112,14 @@ class WhispeerFan(WhispeerBaseEntity, FanEntity):
             self._attr_supported_features = base_features | FanEntityFeature.SET_SPEED
             self._attr_percentage_step = 100.0 / self._speeds_count
         else:
-            self._attr_supported_features = base_features | FanEntityFeature.PRESET_MODE
+            self._attr_supported_features = (
+                base_features
+                | FanEntityFeature.PRESET_MODE
+                | FanEntityFeature.SET_SPEED
+            )
             self._attr_preset_modes = self._speeds
+            if self._speeds:
+                self._attr_percentage_step = 100.0 / len(self._speeds)
 
     @property
     def is_on(self) -> bool:
@@ -121,11 +131,18 @@ class WhispeerFan(WhispeerBaseEntity, FanEntity):
 
     @property
     def percentage(self) -> int | None:
-        if self._fan_model != "incremental":
-            return None
-        if self._current_level == 0:
+        if self._fan_model == "incremental":
+            if self._current_level == 0:
+                return 0
+            return round(self._current_level / self._speeds_count * 100)
+
+        if not self._is_on:
             return 0
-        return round(self._current_level / self._speeds_count * 100)
+        if not self._speeds or not self._current_preset:
+            return None
+        if self._current_preset not in self._speeds:
+            return None
+        return ordered_list_item_to_percentage(self._speeds, self._current_preset)
 
     async def async_turn_on(
         self,
@@ -137,6 +154,9 @@ class WhispeerFan(WhispeerBaseEntity, FanEntity):
             target = 1 if percentage is None else max(1, round(percentage / 100 * self._speeds_count))
             await self._async_set_incremental_level(target)
         else:
+            if percentage is not None:
+                await self.async_set_percentage(percentage)
+                return
             speed = preset_mode or (self._speeds[0] if self._speeds else None)
             if speed:
                 await self.async_set_preset_mode(speed)
@@ -163,11 +183,24 @@ class WhispeerFan(WhispeerBaseEntity, FanEntity):
         self._fire_state_update()
 
     async def async_set_percentage(self, percentage: int) -> None:
-        target = round(percentage / 100 * self._speeds_count)
-        if target == 0:
+        if percentage <= 0:
             await self.async_turn_off()
-        else:
+            return
+
+        if self._fan_model == "incremental":
+            target = round(percentage / 100 * self._speeds_count)
+            if target == 0:
+                await self.async_turn_off()
+                return
             await self._async_set_incremental_level(target)
+            return
+
+        if not self._speeds:
+            _LOGGER.warning("No direct fan speeds configured for percentage control")
+            return
+
+        preset_mode = percentage_to_ordered_list_item(self._speeds, percentage)
+        await self.async_set_preset_mode(preset_mode)
 
     async def _async_set_incremental_level(self, target: int) -> None:
         """Send OFF then tap the speed button N times to reach the target level."""

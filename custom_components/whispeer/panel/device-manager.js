@@ -16,6 +16,7 @@ class DeviceManager extends Component {
     this._climateLearningGen = 0;
     this._climateTestMode = false;
     this._bleScannerToken = 0;
+    this._typeChangeVersion = 0;
   }
 
   init() {
@@ -38,33 +39,33 @@ class DeviceManager extends Component {
       `,
       
       addDeviceCard: `
-        <div class="add-device-card" onclick="deviceManager.openAddDeviceModal()">
+        <div class="add-device-card" data-testid="add-device-card" onclick="deviceManager.openAddDeviceModal()">
           <div class="add-device-icon">➕</div>
           <div>Add New Device</div>
         </div>
       `,
 
       deviceForm: `
-        <form id="deviceForm">
+        <form id="deviceForm" data-testid="device-form">
           {{formFields}}
           <div class="commands-section">
             <div class="commands-header">
               <h4>Commands</h4>
               <div class="commands-header-actions">
-                <button type="button" class="btn btn-small btn-outlined" id="fastLearnBtn" style="display:none" onclick="deviceManager.startFastLearn()">⚡ Fast Learn</button>
-                <button type="button" class="btn btn-small btn-danger" id="fastLearnStopBtn" style="display:none" onclick="deviceManager.stopFastLearn()">⏹ Stop</button>
-                <button type="button" class="btn btn-small btn-outlined" id="bulkLearnBtn" style="display:none" onclick="deviceManager.openBulkLearnModal()">📡 Bulk Learn</button>
-                <button type="button" class="btn btn-small" onclick="deviceManager.addInlineCommand()">+ Add Command</button>
+                <button type="button" class="btn btn-small btn-outlined" id="fastLearnBtn" data-testid="fast-learn-button" style="display:none" onclick="deviceManager.startFastLearn()">⚡ Fast Learn</button>
+                <button type="button" class="btn btn-small btn-danger" id="fastLearnStopBtn" data-testid="fast-learn-stop-button" style="display:none" onclick="deviceManager.stopFastLearn()">⏹ Stop</button>
+                <button type="button" class="btn btn-small btn-outlined" id="bulkLearnBtn" data-testid="bulk-learn-button" style="display:none" onclick="deviceManager.openBulkLearnModal()">📡 Bulk Learn</button>
+                <button type="button" class="btn btn-small" data-testid="add-command-button" onclick="deviceManager.addInlineCommand()">+ Add Command</button>
               </div>
             </div>
-            <div class="commands-list" id="commandsList">{{commandsList}}</div>
+            <div class="commands-list" id="commandsList" data-testid="commands-list">{{commandsList}}</div>
           </div>
           <div class="modal-controls">
             <div class="modal-controls-left">
-              <button type="button" class="btn btn-outlined" onclick="deviceManager.closeDeviceModal()">Cancel</button>
+              <button type="button" class="btn btn-outlined" data-testid="cancel-device-button" onclick="deviceManager.closeDeviceModal()">Cancel</button>
               {{deleteButton}}
             </div>
-            <button type="submit" class="btn">{{saveButtonText}}</button>
+            <button type="submit" class="btn" data-testid="save-device-button">{{saveButtonText}}</button>
           </div>
         </form>
         {{automationsSection}}
@@ -209,8 +210,7 @@ class DeviceManager extends Component {
     const cfg = device.config || {};
     const modes = cfg.modes || [];
     const fans = cfg.fan_modes || [];
-    const minT = parseInt(cfg.min_temp ?? 16);
-    const maxT = parseInt(cfg.max_temp ?? 30);
+    const temperatures = this._getClimateTemperatures(cfg, device.table || {});
 
     if (modes.includes(hvacRaw)) {
       st.mode = hvacRaw;
@@ -222,7 +222,10 @@ class DeviceManager extends Component {
 
     const temp = Number(attrs.temperature);
     if (!Number.isNaN(temp)) {
-      st.temp = Math.max(minT, Math.min(maxT, Math.round(temp)));
+      const supportedTemp = this._closestClimateTemperature(temperatures, Math.round(temp));
+      if (supportedTemp !== null) {
+        st.temp = supportedTemp;
+      }
     }
 
     this._climateUpdateCardUI(deviceId);
@@ -249,8 +252,24 @@ class DeviceManager extends Component {
 
     if (model === 'direct') {
       const preset = String(attrs.preset_mode || '');
-      speedButtons.forEach(btn => {
-        btn.classList.toggle('active', btn.dataset.speed === preset);
+      if (preset) {
+        speedButtons.forEach(btn => {
+          btn.classList.toggle('active', btn.dataset.speed === preset);
+        });
+        return;
+      }
+
+      const percentage = Number(attrs.percentage);
+      if (Number.isNaN(percentage) || speedButtons.length === 0) return;
+      const speedIndex = Math.max(
+        0,
+        Math.min(
+          speedButtons.length - 1,
+          Math.ceil((percentage / 100) * speedButtons.length) - 1,
+        ),
+      );
+      speedButtons.forEach((btn, index) => {
+        btn.classList.toggle('active', index === speedIndex);
       });
       return;
     }
@@ -519,6 +538,11 @@ class DeviceManager extends Component {
 
     this._storedCodesFlat = codes.slice();
 
+    if (this._storedCodesFlat.length === 0) {
+      section.innerHTML = '';
+      return;
+    }
+
     const grouped = {};
     codes.forEach(c => {
       if (!grouped[c.device]) grouped[c.device] = [];
@@ -548,17 +572,13 @@ class DeviceManager extends Component {
       </div>`;
     }).join('');
 
-    const noCodesMsg = cardsHTML
-      ? ''
-      : '<p class="no-stored-codes">No stored codes found</p>';
-
     section.innerHTML = `
       <hr class="stored-codes-divider">
       <div class="stored-codes-header">
         <h3 class="stored-codes-title">Existing codes in Home Assistant</h3>
       </div>
       <div class="devices-grid">
-        ${cardsHTML}${noCodesMsg}
+        ${cardsHTML}
       </div>
     `;
   }
@@ -841,7 +861,7 @@ class DeviceManager extends Component {
 
   createSampleCommands() {
     return {
-      'sample_button': {
+      'favorite preset': {
         type: 'button',
         values: {
           code: ''
@@ -904,7 +924,7 @@ class DeviceManager extends Component {
     const commandsList = this.renderCommandsList(this.tempCommands);
 
     const deleteButton = isEdit ?
-      '<button type="button" class="btn btn-delete" onclick="deviceManager.deleteDevice()">Delete Device</button>' : '';
+      '<button type="button" class="btn btn-delete" data-testid="delete-device-button" onclick="deviceManager.deleteDevice()">Delete Device</button>' : '';
 
     const automationsSection = isEdit ? this._renderAutomationsSection(device.id) : '';
 
@@ -973,10 +993,10 @@ class DeviceManager extends Component {
           <div class="input-group-prepend">
             <label class="input-group-text" for="deviceFrequency">Frequency</label>
           </div>
-          <input type="number" id="deviceFrequency" name="frequency" class="form-input" step="any"
+          <input type="number" id="deviceFrequency" name="frequency" class="form-input" data-testid="device-frequency-input" step="any"
                  placeholder="e.g. 433.92"
                  value="${this._escapeAttr(String(frequency))}">
-          <button type="button" class="input-group-append-btn" id="findFrequencyBtn"
+          <button type="button" class="input-group-append-btn" id="findFrequencyBtn" data-testid="find-frequency-button"
                   onclick="deviceManager.findFrequency()">Find</button>
         </div>
       </div>
@@ -988,9 +1008,9 @@ class DeviceManager extends Component {
           <div class="input-group-prepend">
             <label class="input-group-text" for="smartirCommunityCode">Community code <a id="communityHelpLink" href="${this._escapeAttr(docsUrl)}" target="_blank" rel="noopener">(?)</a></label>
           </div>
-          <input type="text" id="smartirCommunityCode" class="form-input" placeholder="e.g. 1120"
+          <input type="text" id="smartirCommunityCode" class="form-input" data-testid="community-code-input" placeholder="e.g. 1120"
                  value="${this._escapeAttr(communityCode)}">
-          <button type="button" class="input-group-append-btn" id="communityImportBtn"
+          <button type="button" class="input-group-append-btn" id="communityImportBtn" data-testid="community-import-button"
                   onclick="deviceManager._importSmartIR()">Import</button>
         </div>
       </div>
@@ -1003,7 +1023,7 @@ class DeviceManager extends Component {
             <div class="input-group-prepend">
               <label class="input-group-text" for="deviceName">Name</label>
             </div>
-            <input type="text" id="deviceName" name="name" class="form-input" placeholder="Device name"
+                 <input type="text" id="deviceName" name="name" class="form-input" data-testid="device-name-input" placeholder="Device name"
                    value="${this._escapeAttr(device.name || '')}" required>
           </div>
         </div>
@@ -1012,7 +1032,7 @@ class DeviceManager extends Component {
             <div class="input-group-prepend">
               <label class="input-group-text" for="deviceDomain">Domain</label>
             </div>
-            <select id="deviceDomain" name="domain" class="form-select">
+            <select id="deviceDomain" name="domain" class="form-select" data-testid="device-domain-select">
               ${domainOptions}
             </select>
           </div>
@@ -1022,7 +1042,7 @@ class DeviceManager extends Component {
             <div class="input-group-prepend">
               <label class="input-group-text" for="deviceType">Type</label>
             </div>
-            <select id="deviceType" name="type" class="form-select">
+            <select id="deviceType" name="type" class="form-select" data-testid="device-type-select">
               ${typeOptions}
             </select>
           </div>
@@ -1032,7 +1052,7 @@ class DeviceManager extends Component {
             <div class="input-group-prepend">
               <label class="input-group-text" for="deviceInterface">Learn/Send from</label>
             </div>
-            <select id="deviceInterface" name="interface" class="form-select">
+            <select id="deviceInterface" name="interface" class="form-select" data-testid="device-interface-select">
               <option value="">&#8987; Loading...</option>
             </select>
           </div>
@@ -1044,7 +1064,7 @@ class DeviceManager extends Component {
             <div class="input-group-prepend">
               <label class="input-group-text" for="deviceEmitInterval">Emit interval</label>
             </div>
-            <input type="number" id="deviceEmitInterval" name="emit_interval" class="form-input"
+                 <input type="number" id="deviceEmitInterval" name="emit_interval" class="form-input" data-testid="device-emit-interval-input"
                    placeholder="0.4" step="any" min="0"
                    value="${this._escapeAttr(String(emitInterval))}">
           </div>
@@ -1106,8 +1126,12 @@ class DeviceManager extends Component {
 
   _onDomainChange(preserveSelection = false) {
     const domain = this._getCurrentDomain();
-    const isDomainManaged = domain === 'climate';
+    const isDomainManaged = domain !== 'default';
     const deviceType = this._getCurrentDeviceType();
+    const shouldInitializeManagedScratch = isDomainManaged
+      && domain !== 'climate'
+      && this._isManagedScratchPrelearnDomain(domain)
+      && !this._managedDomainHasCustomData(domain);
 
     const fastLearnBtn = document.getElementById('fastLearnBtn');
     if (fastLearnBtn) {
@@ -1120,20 +1144,30 @@ class DeviceManager extends Component {
 
     const commandsSection = document.querySelector('#deviceForm .commands-section');
     if (commandsSection) {
-      commandsSection.style.display = isDomainManaged ? 'none' : '';
+      commandsSection.style.display = domain === 'climate' ? 'none' : '';
     }
 
-    if (!isDomainManaged && domain !== 'default') {
-      this.tempCommands = this._domainToGenericCommands(domain, {
-        domain,
-        config: this._climateData?.config || {},
-        commands: this._climateData?.commands || {},
-      });
-      this.refreshCommandsList();
+    if (isDomainManaged && domain !== 'climate') {
+      if (shouldInitializeManagedScratch) {
+        if (domain === 'fan') {
+          this._startScratchFanFlow();
+        } else if (domain === 'media_player') {
+          this._startScratchMediaPlayerFlow();
+        } else if (domain === 'light') {
+          this._startScratchLightFlow();
+        }
+      } else {
+        this.tempCommands = this._domainToGenericCommands(domain, {
+          domain,
+          config: this._climateData?.config || {},
+          commands: this._climateData?.commands || {},
+        });
+        this.refreshCommandsList();
+      }
     }
 
     let domainSection = document.getElementById('domainSection');
-    if (isDomainManaged) {
+    if (domain === 'climate') {
       if (!domainSection) {
         domainSection = document.createElement('div');
         domainSection.id = 'domainSection';
@@ -1147,6 +1181,7 @@ class DeviceManager extends Component {
       domainSection.style.display = '';
       this._renderDomainSection(domainSection, domain);
     } else if (domainSection) {
+      domainSection.innerHTML = '';
       domainSection.style.display = 'none';
     }
 
@@ -1167,16 +1202,21 @@ class DeviceManager extends Component {
     const field = document.getElementById('communityField');
     if (!field) return;
     const domain = this._getCurrentDomain();
-    const show = domain !== 'default' && this._getCurrentDeviceType() === 'ir';
-    field.classList.toggle('hidden', !show);
+    const deviceType = this._getCurrentDeviceType();
+    const isIrDomain = domain !== 'default' && deviceType === 'ir';
+    const showField = isIrDomain;
+    field.classList.toggle('hidden', !showField);
     const link = document.getElementById('communityHelpLink');
     if (link) link.href = this._getSmartIRDocsUrl(domain);
     document.querySelectorAll('.community-hint-link').forEach(el => {
-      el.style.display = show ? '' : 'none';
+      el.style.display = showField ? '' : 'none';
     });
   }
 
   focusCommunityCode() {
+    const cd = this._getClimateData();
+    cd._showCommunityImport = true;
+    this._updateCommunityField();
     const input = document.getElementById('smartirCommunityCode');
     if (!input) return;
     const field = document.getElementById('communityField');
@@ -1185,14 +1225,128 @@ class DeviceManager extends Component {
     input.select();
   }
 
+  _isManagedScratchPrelearnDomain(domain) {
+    return domain === 'fan' || domain === 'media_player' || domain === 'light';
+  }
+
+  _showManagedDomainGenericCommands(domain) {
+    const cd = this._getClimateData();
+    this.tempCommands = this._domainToGenericCommands(domain, {
+      domain,
+      config: cd.config || {},
+      commands: cd.commands || {},
+    });
+    this.refreshCommandsList();
+
+    const commandsSection = document.querySelector('#deviceForm .commands-section');
+    if (commandsSection) {
+      commandsSection.style.display = '';
+    }
+
+    const domainSection = document.getElementById('domainSection');
+    if (domainSection) {
+      domainSection.innerHTML = '';
+      domainSection.style.display = 'none';
+    }
+
+    this._updateCommunityField();
+  }
+
+  _managedDomainHasCustomData(domain) {
+    const cd = this._getClimateData();
+    if (domain === 'fan') {
+      const cfg = cd.config || {};
+      return (cfg.speeds || []).length > 0
+        || Object.keys(cd.commands?.speeds || {}).length > 0
+        || (cfg.fan_model === 'incremental' && cd.commands?.speed !== undefined);
+    }
+    if (domain === 'media_player') {
+      return Object.keys(cd.commands || {}).filter(key => key !== 'sources').length > 0;
+    }
+    if (domain === 'light') {
+      return Object.keys(cd.commands || {}).length > 0;
+    }
+    return false;
+  }
+
   _renderScratchTitle() {
     return `Start from scratch <a href="#" class="community-hint-link" style="display:none" onclick="deviceManager.focusCommunityCode(); return false;">or learn from community</a>`;
+  }
+
+  _buildSequentialTemperatures(minTemp, maxTemp) {
+    const start = Number.parseInt(minTemp ?? 16, 10);
+    const end = Number.parseInt(maxTemp ?? start, 10);
+    if (Number.isNaN(start) || Number.isNaN(end)) {
+      return [];
+    }
+    if (end < start) {
+      return [start];
+    }
+    return Array.from({ length: end - start + 1 }, (_, index) => start + index);
   }
 
   _escapeJsSingleQuote(str) {
     return String(str)
       .replace(/\\/g, '\\\\')
       .replace(/'/g, "\\'");
+  }
+
+  _normalizeClimateTemperatures(rawTemperatures) {
+    const values = Array.isArray(rawTemperatures)
+      ? rawTemperatures
+      : String(rawTemperatures || '').split(/[\s,]+/);
+
+    const normalized = [];
+    values.forEach(value => {
+      const numeric = Number.parseInt(String(value).trim(), 10);
+      if (Number.isNaN(numeric) || normalized.includes(numeric)) {
+        return;
+      }
+      normalized.push(numeric);
+    });
+
+    return normalized.sort((left, right) => left - right);
+  }
+
+  _getClimateTemperatures(config = {}, table = {}) {
+    const discovered = new Set();
+    Object.values(table || {}).forEach(fanMap => {
+      if (!fanMap || typeof fanMap !== 'object') {
+        return;
+      }
+      Object.values(fanMap).forEach(tempMap => {
+        if (!tempMap || typeof tempMap !== 'object') {
+          return;
+        }
+        Object.keys(tempMap).forEach(tempKey => {
+          const numeric = Number.parseInt(String(tempKey), 10);
+          if (!Number.isNaN(numeric)) {
+            discovered.add(numeric);
+          }
+        });
+      });
+    });
+
+    if (discovered.size > 0) {
+      return [...discovered].sort((left, right) => left - right);
+    }
+
+    return this._buildSequentialTemperatures(config.min_temp ?? 16, config.max_temp ?? 16);
+  }
+
+  _closestClimateTemperature(temperatures, rawTemperature) {
+    if (!Array.isArray(temperatures) || temperatures.length === 0) {
+      return null;
+    }
+
+    const numeric = Number(rawTemperature);
+    if (Number.isNaN(numeric)) {
+      return temperatures[0];
+    }
+
+    return temperatures.reduce((closest, current) => (
+      Math.abs(current - numeric) < Math.abs(closest - numeric) ? current : closest
+    ), temperatures[0]);
   }
 
   createInlineCommandForm(command = null, isExisting = false) {
@@ -1203,20 +1357,20 @@ class DeviceManager extends Component {
     
     const id = Utils.generateId();
     const deleteButton = isExisting
-      ? `<button type="button" class="command-inline-btn delete" onclick="deviceManager.deleteCommand('${this._escapeAttr(name)}')">Delete</button>`
-      : `<button type="button" class="command-inline-btn delete" onclick="this.closest('.command-container').remove()">Delete</button>`;
+      ? `<button type="button" class="command-inline-btn delete" data-testid="delete-command-button" onclick="deviceManager.deleteCommand('${this._escapeAttr(name)}')">Delete</button>`
+      : `<button type="button" class="command-inline-btn delete" data-testid="delete-command-button" onclick="this.closest('.command-container').remove()">Delete</button>`;
 
     let codeField = '';
     if (type === 'button') {
-      const learnButton = `<button type="button" class="command-inline-btn learn" 
+      const learnButton = `<button type="button" class="command-inline-btn learn" data-testid="learn-command-button"
                 onclick="deviceManager.learnCommand(this)">Learn</button>`;
       
       codeField = `
-        <input type="text" class="command-inline-input code" 
+        <input type="text" class="command-inline-input code" data-testid="command-code-input"
                placeholder="code" value="${this._escapeAttr(values.code || '')}" 
                data-field="code">
         ${learnButton}
-        <button type="button" class="command-inline-btn test" 
+        <button type="button" class="command-inline-btn test" data-testid="test-command-button"
                 onclick="deviceManager.testInlineCommand(this)">Test</button>
       `;
     }
@@ -1229,24 +1383,24 @@ class DeviceManager extends Component {
       let optionsHtml = '';
       
       if (type === 'light' || type === 'switch') {
-        const learnButtonOn = `<button type="button" class="command-inline-btn learn" 
+        const learnButtonOn = `<button type="button" class="command-inline-btn learn" data-testid="learn-option-button"
                   onclick="deviceManager.learnOptionCommand(this, 'on')">Learn</button>`;
-        const learnButtonOff = `<button type="button" class="command-inline-btn learn" 
+        const learnButtonOff = `<button type="button" class="command-inline-btn learn" data-testid="learn-option-button"
                   onclick="deviceManager.learnOptionCommand(this, 'off')">Learn</button>`;
         
         optionsHtml += `
           <div class="option-field">
             <input type="text" value="on" readonly class="command-inline-input">
-            <input type="text" placeholder="On command code" value="${options.on || ''}" class="command-inline-input" data-option="on">
+              <input type="text" placeholder="On command code" value="${options.on || ''}" class="command-inline-input" data-testid="command-option-code-input" data-option="on">
             ${learnButtonOn}
-            <button type="button" class="command-inline-btn test" 
+              <button type="button" class="command-inline-btn test" data-testid="test-option-button"
                     onclick="deviceManager.testOptionCommand(this, 'on')">Test</button>
           </div>
           <div class="option-field">
             <input type="text" value="off" readonly class="command-inline-input">
-            <input type="text" placeholder="Off command code" value="${options.off || ''}" class="command-inline-input" data-option="off">
+              <input type="text" placeholder="Off command code" value="${options.off || ''}" class="command-inline-input" data-testid="command-option-code-input" data-option="off">
             ${learnButtonOff}
-            <button type="button" class="command-inline-btn test" 
+              <button type="button" class="command-inline-btn test" data-testid="test-option-button"
                     onclick="deviceManager.testOptionCommand(this, 'off')">Test</button>
           </div>
         `;
@@ -1256,7 +1410,7 @@ class DeviceManager extends Component {
         );
         
         filteredOptions.forEach(([key, value]) => {
-          const learnButton = `<button type="button" class="command-inline-btn learn"
+          const learnButton = `<button type="button" class="command-inline-btn learn" data-testid="learn-option-button"
                     onclick="deviceManager.learnOptionCommand(this)">Learn</button>`;
 
           optionsHtml += `
@@ -1264,17 +1418,17 @@ class DeviceManager extends Component {
               <input type="${type === 'numeric' ? 'number' : 'text'}"
                      placeholder="${type === 'numeric' ? 'Number' : 'Option'}"
                      value="${key}" class="command-inline-input" data-option-key>
-              <input type="text" placeholder="Command code" value="${value}" class="command-inline-input" data-option-value>
+              <input type="text" placeholder="Command code" value="${value}" class="command-inline-input" data-testid="command-option-code-input" data-option-value>
               ${learnButton}
-              <button type="button" class="command-inline-btn test"
+              <button type="button" class="command-inline-btn test" data-testid="test-option-button"
                       onclick="deviceManager.testOptionCommand(this, '${key}')">Test</button>
-              <button type="button" class="command-inline-btn delete" onclick="deviceManager.removeOptionField(this)">Delete</button>
+              <button type="button" class="command-inline-btn delete" data-testid="delete-option-button" onclick="deviceManager.removeOptionField(this)">Delete</button>
             </div>
           `;
         });
 
         if (filteredOptions.length === 0) {
-          const learnButton = `<button type="button" class="command-inline-btn learn"
+          const learnButton = `<button type="button" class="command-inline-btn learn" data-testid="learn-option-button"
                     onclick="deviceManager.learnOptionCommand(this)">Learn</button>`;
 
           optionsHtml += `
@@ -1282,11 +1436,11 @@ class DeviceManager extends Component {
               <input type="${type === 'numeric' ? 'number' : 'text'}"
                      placeholder="${type === 'numeric' ? 'Number' : 'Option'}"
                      value="" class="command-inline-input" data-option-key>
-              <input type="text" placeholder="Command code" value="" class="command-inline-input" data-option-value>
+              <input type="text" placeholder="Command code" value="" class="command-inline-input" data-testid="command-option-code-input" data-option-value>
               ${learnButton}
-              <button type="button" class="command-inline-btn test"
+              <button type="button" class="command-inline-btn test" data-testid="test-option-button"
                       onclick="deviceManager.testOptionCommand(this)">Test</button>
-              <button type="button" class="command-inline-btn delete" onclick="deviceManager.removeOptionField(this)">Delete</button>
+              <button type="button" class="command-inline-btn delete" data-testid="delete-option-button" onclick="deviceManager.removeOptionField(this)">Delete</button>
             </div>
           `;
         }
@@ -1298,20 +1452,20 @@ class DeviceManager extends Component {
             ${optionsHtml}
           </div>
           ${(type === 'numeric' || type === 'options' || type === 'group') ? 
-            `<button type="button" class="btn btn-small" onclick="deviceManager.addOptionField(this, '${type}')">+ Add Option</button>` : ''}
+            `<button type="button" class="btn btn-small" data-testid="add-option-button" onclick="deviceManager.addOptionField(this, '${type}')">+ Add Option</button>` : ''}
         </div>
       `;
     }
 
     return `
-      <div class="command-container" data-command-id="${id}">
+      <div class="command-container" data-command-id="${id}" data-testid="command-container">
         <div class="command-inline-form">
-          <select class="command-inline-select" onchange="deviceManager.onInlineTypeChange(this)">
+          <select class="command-inline-select" data-testid="command-type-select" onchange="deviceManager.onInlineTypeChange(this)">
             ${Object.entries(APP_CONFIG.COMMAND_TYPES).map(([key, config]) => 
               `<option value="${key}" ${key === type ? 'selected' : ''}>${config.title}</option>`
             ).join('')}
           </select>
-          <input type="text" class="command-inline-input name" 
+          <input type="text" class="command-inline-input name" data-testid="command-name-input"
                  placeholder="Command name" value="${name}">
           ${isExisting && name ? `<input type="hidden" class="original-command-name" value="${name}">` : ''}
           ${codeField}
@@ -1346,6 +1500,7 @@ class DeviceManager extends Component {
   }
 
   async onDeviceTypeChange(preserveSelection = false) {
+    const myVersion = ++this._typeChangeVersion;
     const typeSelect = Utils.$('#deviceForm select[name="type"]');
     const interfaceSelect = Utils.$('#deviceForm select[name="interface"]');
 
@@ -1369,10 +1524,14 @@ class DeviceManager extends Component {
     interfaceSelect.innerHTML = '<option value="">⏳ Loading interfaces...</option>';
     interfaceSelect.disabled = true;
 
-    const interfaceDeviceType = isDomainManaged || domain !== 'default' ? 'ir' : deviceType;
+    const interfaceDeviceType = deviceType === 'ble'
+      ? 'ble'
+      : (isDomainManaged || domain !== 'default' ? 'ir' : deviceType);
 
     try {
       const interfaces = await DataManager.loadInterfaces(interfaceDeviceType);
+
+      if (this._typeChangeVersion !== myVersion) return;
 
       interfaceSelect.disabled = false;
 
@@ -1406,6 +1565,8 @@ class DeviceManager extends Component {
         console.log(`No interfaces found for device type: ${interfaceDeviceType}`);
       }
     } catch (error) {
+      if (this._typeChangeVersion !== myVersion) return;
+
       console.error('Failed to load interfaces:', error);
 
       interfaceSelect.disabled = false;
@@ -1414,9 +1575,16 @@ class DeviceManager extends Component {
       Notification.error('Failed to load interfaces');
     }
 
+    if (this._typeChangeVersion !== myVersion) return;
+
     this._updateFrequencyField(deviceType);
     this._updateCommunityField();
     this._updateBroadlinkToolsVisibility();
+
+    const domainSection = document.getElementById('domainSection');
+    if (isDomainManaged && domainSection) {
+      this._renderDomainSection(domainSection, domain);
+    }
   }
 
   _updateFrequencyField(deviceType) {
@@ -1479,20 +1647,26 @@ class DeviceManager extends Component {
         }
         deviceData.commands = domainData.commands;
         deviceData.source = domainData.source;
+        if (domainData._smartirNum) {
+          deviceData._smartirNum = domainData._smartirNum;
+        }
         if (deviceDomain === 'climate') {
           deviceData.sensors = domainData.sensors;
         }
       }
     } else if (deviceDomain !== 'default') {
-      const mapped = this._genericToDomainCommands(deviceDomain, this.tempCommands);
-      deviceData.config = mapped.config;
-      deviceData.commands = mapped.commands;
-      if (mapped.table && Object.keys(mapped.table).length > 0) {
-        deviceData.table = mapped.table;
+      const domainData = this._collectDomainData(deviceDomain);
+      deviceData.config = domainData?.config || null;
+      deviceData.commands = domainData?.commands || {};
+      if (domainData?.table && Object.keys(domainData.table).length > 0) {
+        deviceData.table = domainData.table;
       } else {
         delete deviceData.table;
       }
-      deviceData.source = deviceData.source || 'scratch';
+      deviceData.source = domainData?.source || deviceData.source || 'scratch';
+      if (domainData?._smartirNum) {
+        deviceData._smartirNum = domainData._smartirNum;
+      }
     }
 
     if (deviceData.emit_interval !== undefined && deviceData.emit_interval !== '') {
@@ -1799,7 +1973,7 @@ class DeviceManager extends Component {
 
     const deviceType = this._getCurrentDeviceType();
 
-      if (deviceType === 'ble') {
+      if (deviceType === 'ble' && !this.currentDevice) {
         const interfaceSelect = Utils.$('#deviceForm select[name="interface"]');
         const selectedOpt = interfaceSelect?.options[interfaceSelect?.selectedIndex];
         const ifaceDataStr = selectedOpt?.dataset?.interface;
@@ -1916,18 +2090,18 @@ class DeviceManager extends Component {
 
   addOptionField(button, type) {
     const optionsList = button.closest('.command-options-section').querySelector('.options-list');
-    const learnButton = `<button type="button" class="command-inline-btn learn"
+    const learnButton = `<button type="button" class="command-inline-btn learn" data-testid="learn-option-button"
               onclick="deviceManager.learnOptionCommand(this)">Learn</button>`;
     const newField = `
       <div class="option-field">
         <input type="${type === 'numeric' ? 'number' : 'text'}"
                placeholder="${type === 'numeric' ? 'Number' : 'Option'}"
                value="" class="command-inline-input" data-option-key>
-        <input type="text" placeholder="Command code" value="" class="command-inline-input" data-option-value>
+        <input type="text" placeholder="Command code" value="" class="command-inline-input" data-testid="command-option-code-input" data-option-value>
         ${learnButton}
-        <button type="button" class="command-inline-btn test"
+        <button type="button" class="command-inline-btn test" data-testid="test-option-button"
                 onclick="deviceManager.testOptionCommand(this)">Test</button>
-        <button type="button" class="command-inline-btn delete" onclick="deviceManager.removeOptionField(this)">Delete</button>
+        <button type="button" class="command-inline-btn delete" data-testid="delete-option-button" onclick="deviceManager.removeOptionField(this)">Delete</button>
       </div>
     `;
     optionsList.insertAdjacentHTML('beforeend', newField);
@@ -1960,6 +2134,7 @@ class DeviceManager extends Component {
   closeDeviceModal() {
     this._cancelClimateLearn();
     this.stopFastLearn();
+    this._typeChangeVersion++;
     if (this.deviceModal) {
       this.deviceModal.close();
     }
@@ -3057,73 +3232,70 @@ const colspan = this._blePickMode ? 7 : 8;
     }
   }
 
+  _startScratchFanFlow() {
+    const cd = this._getClimateData();
+    cd._showCommunityImport = false;
+    cd.config = { fan_model: 'direct', speeds: ['low', 'medium', 'high'] };
+    cd.commands = {
+      off: cd.commands?.off || '',
+      speeds: {
+        low: cd.commands?.speeds?.low || '',
+        medium: cd.commands?.speeds?.medium || '',
+        high: cd.commands?.speeds?.high || '',
+      },
+    };
+    cd.source = 'scratch';
+    cd.table = {};
+    this._showManagedDomainGenericCommands('fan');
+  }
+
+  _startScratchMediaPlayerFlow() {
+    const cd = this._getClimateData();
+    cd._showCommunityImport = false;
+    cd.commands = {
+      on: cd.commands?.on || '',
+      off: cd.commands?.off || '',
+      previousChannel: cd.commands?.previousChannel || '',
+      nextChannel: cd.commands?.nextChannel || '',
+      volumeUp: cd.commands?.volumeUp || '',
+      volumeDown: cd.commands?.volumeDown || '',
+      mute: cd.commands?.mute || '',
+      sources: cd.commands?.sources || {},
+    };
+    cd.source = 'scratch';
+    cd.config = null;
+    cd.table = {};
+    this._showManagedDomainGenericCommands('media_player');
+  }
+
+  _startScratchLightFlow() {
+    const cd = this._getClimateData();
+    cd._showCommunityImport = false;
+    cd.commands = {
+      on: cd.commands?.on || '',
+      off: cd.commands?.off || '',
+      brighten: cd.commands?.brighten || '',
+      dim: cd.commands?.dim || '',
+      colder: cd.commands?.colder || '',
+      warmer: cd.commands?.warmer || '',
+      night: cd.commands?.night || '',
+    };
+    cd.source = 'scratch';
+    cd.config = null;
+    cd.table = {};
+    this._showManagedDomainGenericCommands('light');
+  }
+
 
   _renderFanSection(container) {
-    const cd = this._getClimateData();
-    const cfg = cd.config || {};
-    const hasDirectSpeeds = (cfg.speeds || []).length > 0 || Object.keys(cd.commands?.speeds || {}).length > 0;
-    const hasIncremental = cfg.fan_model === 'incremental' && cd.commands?.speed !== undefined;
-    const hasCommands = hasDirectSpeeds || hasIncremental;
+    const hasCommands = this._managedDomainHasCustomData('fan');
 
     if (hasCommands) {
-      container.innerHTML = this._buildFanTableHTML(cd);
+      this._showManagedDomainGenericCommands('fan');
       return;
     }
 
-    const allSpeeds = ['lowest', 'low', 'mediumLow', 'medium', 'mediumHigh', 'high', 'turbo'];
-    const activeSpeeds = cfg.speeds || ['low', 'medium', 'high'];
-
-    const speedCheckboxes = allSpeeds.map(s =>
-      `<label class="climate-checkbox">
-        <input type="checkbox" name="fan_speed" value="${s}" ${activeSpeeds.includes(s) ? 'checked' : ''}>
-        <span>${s}</span>
-      </label>`
-    ).join('');
-
-    container.innerHTML = `
-      <div class="climate-section">
-        <div id="climatePanelsWrap">
-          <div class="climate-panel">
-            <div class="climate-panel-header"><span>${this._renderScratchTitle()}</span></div>
-            <div class="climate-panel-body">
-              <div class="climate-scratch-row" style="gap:8px;align-items:center;flex-wrap:wrap">
-                <span class="climate-checkgroup-label" style="margin:0">Model</span>
-                <label class="climate-checkbox">
-                  <input type="radio" name="fan_model" value="direct" checked>
-                  <span>Direct (one code per speed)</span>
-                </label>
-                <label class="climate-checkbox">
-                  <input type="radio" name="fan_model" value="incremental">
-                  <span>Incremental (one button, N presses)</span>
-                </label>
-              </div>
-              <div class="climate-checkgroup" id="fanSpeedCheckboxes">
-                <span class="climate-checkgroup-label">Speeds</span>
-                ${speedCheckboxes}
-              </div>
-              <div id="fanIncrementalOpts" style="display:none;margin-top:6px">
-                <div class="input-group" style="width:220px">
-                  <div class="input-group-prepend"><div class="input-group-text">Speeds count</div></div>
-                  <input type="number" id="fanSpeedsCount" class="form-input" value="3" min="1" max="10">
-                </div>
-              </div>
-              <button type="button" class="btn btn-small" style="margin-top:8px"
-                      onclick="deviceManager._generateFanCommands()">Generate</button>
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
-
-    container.querySelectorAll('input[name="fan_model"]').forEach(r => {
-      r.addEventListener('change', () => {
-        const isIncremental = container.querySelector('input[name="fan_model"]:checked')?.value === 'incremental';
-        const speedBoxes = document.getElementById('fanSpeedCheckboxes');
-        const incrOpts = document.getElementById('fanIncrementalOpts');
-        if (speedBoxes) speedBoxes.style.display = isIncremental ? 'none' : '';
-        if (incrOpts) incrOpts.style.display = isIncremental ? '' : 'none';
-      });
-    });
+    this._startScratchFanFlow();
   }
 
   _buildFanTableHTML(cd) {
@@ -3167,26 +3339,7 @@ const colspan = this._blePickMode ? 7 : 8;
   }
 
   _generateFanCommands() {
-    const model = document.querySelector('input[name="fan_model"]:checked')?.value || 'direct';
-    const cd = this._getClimateData();
-
-    if (model === 'incremental') {
-      const count = parseInt(document.getElementById('fanSpeedsCount')?.value ?? 3);
-      cd.config = { fan_model: 'incremental', speeds_count: count };
-      cd.commands = { off: '', speed: '' };
-    } else {
-      const speeds = [...document.querySelectorAll('input[name="fan_speed"]:checked')].map(cb => cb.value);
-      if (speeds.length === 0) { Notification.error('Select at least one speed'); return; }
-      cd.config = { fan_model: 'direct', speeds };
-      const previousSpeeds = (cd.commands && typeof cd.commands.speeds === 'object') ? cd.commands.speeds : {};
-      cd.commands = { off: cd.commands?.off || '', speeds: {} };
-      for (const s of speeds) cd.commands.speeds[s] = previousSpeeds[s] || '';
-    }
-    cd.source = 'scratch';
-    cd.table = {};
-
-    const domainSection = document.getElementById('domainSection');
-    if (domainSection) this._renderDomainSection(domainSection, 'fan');
+    this._startScratchFanFlow();
     Notification.success('Fan structure generated');
   }
 
@@ -3198,6 +3351,24 @@ const colspan = this._blePickMode ? 7 : 8;
     this._climateLearningCell = cellKey;
     const domainSection = document.getElementById('domainSection');
     if (domainSection) this._renderDomainSection(domainSection, 'fan');
+
+    if (deviceInfo.type === 'ble') {
+      this.openBleScannerModal(true, (code) => {
+        cd.commands = cd.commands || {};
+        if (cellKey === '__off__') {
+          cd.commands.off = code;
+        } else if (cellKey === '__speed__') {
+          cd.commands.speed = code;
+        } else {
+          const speedName = cellKey.replace(/^__speed_/, '').replace(/__$/, '');
+          cd.commands.speeds = cd.commands.speeds || {};
+          cd.commands.speeds[speedName] = code;
+        }
+        const section = document.getElementById('domainSection');
+        if (section) this._renderDomainSection(section, 'fan');
+      });
+      return;
+    }
 
     const spinner = this._startCellSpinner(cellKey);
     const fakeInput = { value: '' };
@@ -3225,43 +3396,14 @@ const colspan = this._blePickMode ? 7 : 8;
 
 
   _renderMediaPlayerSection(container) {
-    const cd = this._getClimateData();
-    const cmds = cd.commands || {};
-    const hasCommands = Object.keys(cmds).filter(k => k !== 'sources').length > 0;
+    const hasCommands = this._managedDomainHasCustomData('media_player');
 
     if (hasCommands) {
-      container.innerHTML = this._buildMediaPlayerTableHTML(cd);
+      this._showManagedDomainGenericCommands('media_player');
       return;
     }
 
-    const allButtons = ['on', 'off', 'previousChannel', 'nextChannel', 'volumeUp', 'volumeDown', 'mute'];
-    const activeButtons = Object.keys(cmds).filter(k => k !== 'sources');
-    const defaultActive = activeButtons.length > 0 ? activeButtons : ['on', 'off', 'volumeUp', 'volumeDown', 'mute'];
-
-    const buttonCheckboxes = allButtons.map(b =>
-      `<label class="climate-checkbox">
-        <input type="checkbox" name="mp_button" value="${b}" ${defaultActive.includes(b) ? 'checked' : ''}>
-        <span>${b}</span>
-      </label>`
-    ).join('');
-
-    container.innerHTML = `
-      <div class="climate-section">
-        <div id="climatePanelsWrap">
-          <div class="climate-panel">
-            <div class="climate-panel-header"><span>${this._renderScratchTitle()}</span></div>
-            <div class="climate-panel-body">
-              <div class="climate-checkgroup">
-                <span class="climate-checkgroup-label">Buttons</span>
-                ${buttonCheckboxes}
-              </div>
-              <button type="button" class="btn btn-small" style="margin-top:8px"
-                      onclick="deviceManager._generateMediaPlayerCommands()">Generate</button>
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
+    this._startScratchMediaPlayerFlow();
   }
 
   _buildMediaPlayerTableHTML(cd) {
@@ -3315,19 +3457,7 @@ const colspan = this._blePickMode ? 7 : 8;
   }
 
   _generateMediaPlayerCommands() {
-    const buttons = [...document.querySelectorAll('input[name="mp_button"]:checked')].map(cb => cb.value);
-    if (buttons.length === 0) { Notification.error('Select at least one button'); return; }
-
-    const cd = this._getClimateData();
-    cd.commands = {};
-    for (const b of buttons) cd.commands[b] = cd.commands[b] || '';
-    cd.commands.sources = cd.commands.sources || {};
-    cd.source = 'scratch';
-    cd.config = null;
-    cd.table = {};
-
-    const domainSection = document.getElementById('domainSection');
-    if (domainSection) this._renderDomainSection(domainSection, 'media_player');
+    this._startScratchMediaPlayerFlow();
     Notification.success('Media player structure generated');
   }
 
@@ -3382,42 +3512,14 @@ const colspan = this._blePickMode ? 7 : 8;
 
 
   _renderLightSection(container) {
-    const cd = this._getClimateData();
-    const hasCommands = Object.keys(cd.commands || {}).length > 0;
+    const hasCommands = this._managedDomainHasCustomData('light');
 
     if (hasCommands) {
-      container.innerHTML = this._buildLightTableHTML(cd);
+      this._showManagedDomainGenericCommands('light');
       return;
     }
 
-    const allButtons = ['on', 'off', 'brighten', 'dim', 'colder', 'warmer', 'night'];
-    const activeButtons = Object.keys(cd.commands || {});
-    const defaultActive = activeButtons.length > 0 ? activeButtons : ['on', 'off', 'brighten', 'dim'];
-
-    const buttonCheckboxes = allButtons.map(b =>
-      `<label class="climate-checkbox">
-        <input type="checkbox" name="light_button" value="${b}" ${defaultActive.includes(b) ? 'checked' : ''}>
-        <span>${b}</span>
-      </label>`
-    ).join('');
-
-    container.innerHTML = `
-      <div class="climate-section">
-        <div id="climatePanelsWrap">
-          <div class="climate-panel">
-            <div class="climate-panel-header"><span>${this._renderScratchTitle()}</span></div>
-            <div class="climate-panel-body">
-              <div class="climate-checkgroup">
-                <span class="climate-checkgroup-label">Buttons</span>
-                ${buttonCheckboxes}
-              </div>
-              <button type="button" class="btn btn-small" style="margin-top:8px"
-                      onclick="deviceManager._generateLightCommands()">Generate</button>
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
+    this._startScratchLightFlow();
   }
 
   _buildLightTableHTML(cd) {
@@ -3443,18 +3545,7 @@ const colspan = this._blePickMode ? 7 : 8;
   }
 
   _generateLightCommands() {
-    const buttons = [...document.querySelectorAll('input[name="light_button"]:checked')].map(cb => cb.value);
-    if (buttons.length === 0) { Notification.error('Select at least one button'); return; }
-
-    const cd = this._getClimateData();
-    cd.commands = {};
-    for (const b of buttons) cd.commands[b] = '';
-    cd.source = 'scratch';
-    cd.config = null;
-    cd.table = {};
-
-    const domainSection = document.getElementById('domainSection');
-    if (domainSection) this._renderDomainSection(domainSection, 'light');
+    this._startScratchLightFlow();
     Notification.success('Light structure generated');
   }
 
@@ -3510,10 +3601,9 @@ const colspan = this._blePickMode ? 7 : 8;
     const cfg = cd.config || {};
 
     const allModes = ['cool', 'heat', 'dry', 'fan_only', 'auto'];
-    const allFanModes = ['auto', 'low', 'mid', 'high', 'turbo'];
+    const allFanModes = ['auto', 'low', 'mid', 'high', 'turbo', 'slow', 'fast'];
     const activeModes = cfg.modes || ['cool', 'heat', 'dry', 'fan_only'];
     const activeFans = cfg.fan_modes || ['auto', 'low', 'mid', 'high'];
-
     const hasTable = cd.config && (cd.config.modes || []).length > 0;
 
     const modeCheckboxes = allModes.map(m =>
@@ -3564,7 +3654,7 @@ const colspan = this._blePickMode ? 7 : 8;
           </div>
         </div>
 
-        <div id="climateSensorsRow" class="climate-sensors-row" style="${hasTable ? '' : 'display:none'}">
+        <div id="climateSensorsRow" class="climate-sensors-row hidden" style="${hasTable ? '' : 'display:none'}">
           <div class="input-group" style="flex:1">
             <div class="input-group-prepend"><div class="input-group-text">Power sensor</div></div>
             <select id="climatePowerSensor" class="form-select"><option value="">— none —</option></select>
@@ -3619,13 +3709,9 @@ const colspan = this._blePickMode ? 7 : 8;
     const cfg = cd.config || {};
     const modes = cfg.modes || [];
     const fans = cfg.fan_modes || [];
-    const minT = parseInt(cfg.min_temp ?? 16);
-    const maxT = parseInt(cfg.max_temp ?? 30);
+    const temps = this._getClimateTemperatures(cfg, cd.table || {});
 
-    if (modes.length === 0 || fans.length === 0) return '';
-
-    const temps = [];
-    for (let t = minT; t <= maxT; t++) temps.push(t);
+    if (modes.length === 0 || fans.length === 0 || temps.length === 0) return '';
 
     const isTestMode = !!this._climateTestMode;
     const toggleLabel = isTestMode ? 'test mode' : 'learn mode';
@@ -3749,6 +3835,7 @@ const colspan = this._blePickMode ? 7 : 8;
     cd.commands = {};
     cd.source = 'scratch';
     cd._smartirNum = '';
+    cd._showCommunityImport = false;
     const domainSection = document.getElementById('domainSection');
     if (domainSection) this._renderDomainSection(domainSection, domain);
   }
@@ -3879,6 +3966,7 @@ const colspan = this._blePickMode ? 7 : 8;
     const cd = this._getClimateData();
     cd._smartirNum = num;
     cd.source = 'smartir';
+    cd._showCommunityImport = true;
 
     if (domain === 'climate') {
       this._parseSmartIRClimate(cd, json);
@@ -3897,10 +3985,12 @@ const colspan = this._blePickMode ? 7 : 8;
     if (communityInput) communityInput.value = num;
     if (numInput) numInput.value = num;
 
-    if (domain === 'climate') {
-      const domainSection = document.getElementById('domainSection');
-      if (domainSection) this._renderDomainSection(domainSection, domain);
-    } else {
+    const domainSection = document.getElementById('domainSection');
+    if (domainSection) {
+      this._renderDomainSection(domainSection, domain);
+    }
+
+    if (domain !== 'climate') {
       this.tempCommands = this._domainToGenericCommands(domain, {
         domain,
         config: cd.config,
@@ -3913,10 +4003,7 @@ const colspan = this._blePickMode ? 7 : 8;
   _parseSmartIRClimate(cd, json) {
     const modes = (json.operationModes || []).map(m => m.toLowerCase());
     const fans = (json.fanModes || []).map(f => f.toLowerCase());
-    const minTemp = json.minTemperature ?? 16;
-    const maxTemp = json.maxTemperature ?? 30;
-
-    cd.config = { min_temp: minTemp, max_temp: maxTemp, modes, fan_modes: fans };
+    const parsedTemperatures = [];
     cd.commands = { off: json.commands?.off || '' };
     cd.table = {};
 
@@ -3930,9 +4017,16 @@ const colspan = this._blePickMode ? 7 : 8;
         cd.table[mode][fan] = {};
         for (const [tempKey, code] of Object.entries(srcFan)) {
           cd.table[mode][fan][String(tempKey)] = code;
+          parsedTemperatures.push(tempKey);
         }
       }
     }
+
+    const temperatures = this._normalizeClimateTemperatures(parsedTemperatures);
+    const minTemp = temperatures[0] ?? Number.parseInt(json.minTemperature ?? 16, 10);
+    const maxTemp = temperatures[temperatures.length - 1] ?? Number.parseInt(json.maxTemperature ?? 30, 10);
+
+    cd.config = { min_temp: minTemp, max_temp: maxTemp, modes, fan_modes: fans };
   }
 
   _parseSmartIRFan(cd, json) {
@@ -4008,26 +4102,39 @@ const colspan = this._blePickMode ? 7 : 8;
   }
 
   _generateClimateTable() {
-    const minTemp = parseInt(document.getElementById('climateMinTemp')?.value ?? 16);
-    const maxTemp = parseInt(document.getElementById('climateMaxTemp')?.value ?? 30);
+    const rawMinTemp = parseInt(document.getElementById('climateMinTemp')?.value ?? 16);
+    const rawMaxTemp = parseInt(document.getElementById('climateMaxTemp')?.value ?? 30);
     const modes = [...document.querySelectorAll('input[name="climate_mode"]:checked')].map(cb => cb.value);
     const fans = [...document.querySelectorAll('input[name="climate_fan"]:checked')].map(cb => cb.value);
 
     if (modes.length === 0) { Notification.error('Select at least one mode'); return; }
     if (fans.length === 0) { Notification.error('Select at least one fan speed'); return; }
-    if (minTemp > maxTemp) { Notification.error('Min temp must be ≤ max temp'); return; }
+    if (Number.isNaN(rawMinTemp) || Number.isNaN(rawMaxTemp)) {
+      Notification.error('Min temp and max temp must be valid numbers');
+      return;
+    }
+    if (rawMinTemp > rawMaxTemp) { Notification.error('Min temp must be ≤ max temp'); return; }
+
+    const temperatures = this._buildSequentialTemperatures(rawMinTemp, rawMaxTemp);
 
     const cd = this._getClimateData();
     cd.source = 'scratch';
-    cd.config = { min_temp: minTemp, max_temp: maxTemp, modes, fan_modes: fans };
-    cd.table = cd.table || {};
+    cd.config = {
+      min_temp: temperatures[0],
+      max_temp: temperatures[temperatures.length - 1],
+      modes,
+      fan_modes: fans,
+    };
+
+    const previousTable = cd.table || {};
+    cd.table = {};
 
     for (const mode of modes) {
-      cd.table[mode] = cd.table[mode] || {};
+      cd.table[mode] = {};
       for (const fan of fans) {
-        cd.table[mode][fan] = cd.table[mode][fan] || {};
-        for (let t = minTemp; t <= maxTemp; t++) {
-          cd.table[mode][fan][String(t)] = cd.table[mode][fan][String(t)] || '';
+        cd.table[mode][fan] = {};
+        for (const temp of temperatures) {
+          cd.table[mode][fan][String(temp)] = previousTable?.[mode]?.[fan]?.[String(temp)] || '';
         }
       }
     }
@@ -4056,7 +4163,17 @@ const colspan = this._blePickMode ? 7 : 8;
 
   _collectDomainData(domain) {
     if (domain === 'climate') return this._collectClimateData();
-    return { ...this._getClimateData() };
+    const current = this._getClimateData();
+    const mapped = this._genericToDomainCommands(domain, this.tempCommands);
+    return {
+      ...current,
+      ...mapped,
+      source: current.source || 'scratch',
+      _smartirNum: current._smartirNum || '',
+      config: domain === 'light'
+        ? (current.config || mapped.config || null)
+        : mapped.config,
+    };
   }
 
   async _learnClimateCell(mode, fan, temp) {
@@ -4115,19 +4232,18 @@ const colspan = this._blePickMode ? 7 : 8;
 
     const cd = this._getClimateData();
     const cfg = cd.config || {};
-    const minT = parseInt(cfg.min_temp ?? 16);
-    const maxT = parseInt(cfg.max_temp ?? 30);
+    const temperatures = this._getClimateTemperatures(cfg, cd.table || {});
 
     this._climateLearningGen++;
     const myFastGen = this._climateLearningGen;
     const pendingTemps = [];
-    for (let temp = minT; temp <= maxT; temp++) {
+    for (const temp of temperatures) {
       const existing = ((cd.table[mode] || {})[fan] || {})[String(temp)];
       if (!existing) pendingTemps.push(temp);
     }
 
     if (pendingTemps.length === 0) {
-      for (let temp = minT; temp <= maxT; temp++) {
+      for (const temp of temperatures) {
         pendingTemps.push(temp);
       }
     }
@@ -4411,15 +4527,11 @@ const colspan = this._blePickMode ? 7 : 8;
     const config = device.config || {};
     const modes = config.modes || [];
     const fans = config.fan_modes || [];
-    const minT = parseInt(config.min_temp ?? 16);
-    const maxT = parseInt(config.max_temp ?? 30);
-
-    const temps = [];
-    for (let t = minT; t <= maxT; t++) temps.push(t);
+    const temps = this._getClimateTemperatures(config, device.table || {});
 
     const offToggle = `
       <div class="command-toggle-full-width" data-climate-power="${this._escapeAttr(id)}">
-        <span class="command-toggle-label">off</span>
+        <span class="command-toggle-label">Power</span>
         <div class="command-toggle off" onclick="deviceManager._climateTogglePower('${id}')"></div>
       </div>`;
 
@@ -4469,12 +4581,12 @@ const colspan = this._blePickMode ? 7 : 8;
       const cfg = device?.config || {};
       const modes = cfg.modes || [];
       const fans = cfg.fan_modes || [];
-      const minT = parseInt(cfg.min_temp ?? 16);
+      const temperatures = this._getClimateTemperatures(cfg, device?.table || {});
       this._climateCardState[deviceId] = {
         on: false,
         mode: modes[0] || null,
         fan: fans[0] || null,
-        temp: minT
+        temp: temperatures[0] ?? parseInt(cfg.min_temp ?? 16)
       };
     }
     return this._climateCardState[deviceId];

@@ -25,12 +25,14 @@ class WhispeerApp {
     const addDeviceBtn = Utils.createElement('button', {
       className: 'btn btn-small',
       innerHTML: 'Add device',
+      'data-testid': 'open-add-device-modal',
       onclick: () => this.deviceManager?.openAddDeviceModal()
     });
 
     const settingsBtn = Utils.createElement('button', {
       className: 'btn btn-small btn-outlined',
       innerHTML: '⚙️',
+      'data-testid': 'open-settings-modal',
       onclick: () => this.openSettingsModal()
     });
 
@@ -173,7 +175,7 @@ class WhispeerApp {
       const result = await DataManager.clearWhispeerEntities();
       await this.deviceManager.loadDevices();
       const removed = Number(result?.removed_entities || 0);
-      Notification.success(`Whispeer entities rebuilt (${removed} removed)`);
+      Notification.success(`Whispeer entities cleared (${removed} removed)`);
     } catch (error) {
       Notification.error('Failed to clear Whispeer entities');
       console.error('Clear entities error:', error);
