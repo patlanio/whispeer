@@ -652,7 +652,7 @@ def async_setup_websocket(hass: HomeAssistant) -> None:
         frequency = emitter.get("frequency")
 
         result = await api.async_prepare_to_learn(
-            device_type, entity_id, manufacturer, frequency
+            device_type, entity_id, manufacturer, frequency, emitter=emitter
         )
 
         connection.send_result(msg["id"], result)

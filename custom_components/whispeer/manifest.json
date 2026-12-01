@@ -5,6 +5,7 @@
   "documentation": "https://github.com/patlanio/whispeer",
   "issue_tracker": "https://github.com/patlanio/whispeer/issues",
   "dependencies": ["frontend", "http"],
+  "after_dependencies": ["mqtt"],
   "config_flow": true,
   "codeowners": ["@patlanio"],
   "requirements": [],

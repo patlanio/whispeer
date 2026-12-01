@@ -4,6 +4,7 @@ Command sending and learning is routed to the appropriate provider:
   • RF + Broadlink  → BroadlinkLearnProvider  (direct python-broadlink)
   • IR / other RF   → HassLearnProvider       (remote.learn_command)
   • BLE             → BleLearnProvider        (ble_emitter)
+  • IR on Zigbee2MQTT emitters → Zigbee2MqttLearnProvider (MQTT)
 """
 from __future__ import annotations
 
@@ -22,6 +23,11 @@ from .learn_provider import LearnProvider, LearnSession, LEARNING_SESSIONS
 from .learn_from_broadlink import BroadlinkLearnProvider
 from .learn_from_hass import HassLearnProvider
 from .learn_from_ble import BleLearnProvider
+from .learn_from_zigbee2mqtt import (
+    Zigbee2MqttLearnProvider,
+    discover_emitters as discover_zigbee2mqtt_emitters,
+    is_zigbee2mqtt_emitter,
+)
 from .test_support import get_test_harness
 
 _LOGGER: logging.Logger = logging.getLogger(__package__)
@@ -334,6 +340,12 @@ class WhispeerApiClient:
             )
             return result
 
+        zigbee_emitter = self._resolve_zigbee2mqtt_emitter(device_id, emitter_data)
+        if zigbee_emitter:
+            return await self._send_zigbee2mqtt_command(
+                device_id, device_type, command_name, command_code, zigbee_emitter
+            )
+
         entity_id = self._resolve_entity_id(device_id, emitter_data)
         if not entity_id:
             return _err(
@@ -376,6 +388,50 @@ class WhispeerApiClient:
             success=False,
         )
         return result
+
+    def _resolve_zigbee2mqtt_emitter(
+        self, device_id: str, emitter_data: dict | None
+    ) -> dict | None:
+        if is_zigbee2mqtt_emitter(emitter_data):
+            return emitter_data
+        device = self._devices_cache.get(str(device_id)) or {}
+        emitter = device.get("emitter") or {}
+        return emitter if is_zigbee2mqtt_emitter(emitter) else None
+
+    async def _send_zigbee2mqtt_command(
+        self,
+        device_id: str,
+        device_type: str,
+        command_name: str,
+        command_code: str,
+        emitter: dict,
+    ) -> dict:
+        success = await Zigbee2MqttLearnProvider(self._hass).send_command(
+            emitter, command_code
+        )
+        entity_id = emitter.get("entity_id", "")
+        self._record_test_event(
+            "api",
+            "send_command_completed",
+            device_id=device_id,
+            device_type=device_type,
+            command_name=command_name,
+            entity_id=entity_id,
+            success=success,
+        )
+        if success:
+            return _ok(
+                f"Command '{command_name}' sent via Zigbee2MQTT ({entity_id})",
+                device_id=device_id,
+                command_name=command_name,
+                entity_id=entity_id,
+            )
+        return _err(
+            f"Failed to send '{command_name}' via Zigbee2MQTT ({entity_id})",
+            device_id=device_id,
+            command_name=command_name,
+            entity_id=entity_id,
+        )
 
     def _resolve_entity_id(
         self, device_id: str, emitter_data: dict | None
@@ -433,6 +489,9 @@ class WhispeerApiClient:
                 "source": "homeassistant",
             })
 
+        if cap == "ir":
+            interfaces.extend(discover_zigbee2mqtt_emitters(self._hass))
+
         return _ok(
             f"Found {len(interfaces)} interface(s)",
             interfaces=interfaces,
@@ -445,6 +504,7 @@ class WhispeerApiClient:
         entity_id: str,
         manufacturer: str = "",
         frequency: float | None = None,
+        emitter: dict | None = None,
     ) -> dict:
         """Create a learning session and dispatch it to the matching provider.
 
@@ -455,7 +515,8 @@ class WhispeerApiClient:
         *frequency* is passed to the session so providers can skip the sweep
         phase when a frequency has already been detected for this device.
         """
-        if not entity_id or not entity_id.startswith("remote."):
+        zigbee = is_zigbee2mqtt_emitter(emitter)
+        if not entity_id or not (zigbee or entity_id.startswith("remote.")):
             return _err("A valid remote.* entity_id is required for learning")
 
         session_id = uuid.uuid4().hex
@@ -476,7 +537,10 @@ class WhispeerApiClient:
             session.detected_frequency = frequency
             session.phase = "capturing"
 
-        provider = _pick_learn_provider(device_type, manufacturer, self._hass)
+        if zigbee:
+            provider = Zigbee2MqttLearnProvider(self._hass)
+        else:
+            provider = _pick_learn_provider(device_type, manufacturer, self._hass)
         self._record_test_event(
             "learn",
             "provider_selected",
@@ -509,6 +573,8 @@ class WhispeerApiClient:
                     journal_category="learn",
                 )
             )
+        elif zigbee:
+            asyncio.ensure_future(provider.start(session, emitter))
         else:
             asyncio.ensure_future(provider.start(session))
 
