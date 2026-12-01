@@ -8,3 +8,4 @@ venv
 .pytest-cache/
 .venv-whispeer/
 .homeassistant/
+.env

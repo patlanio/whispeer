@@ -1,5 +1,8 @@
 SHELL := /bin/bash
 
+# Local overrides (real IPs, devices, ports). See .env.example.
+-include .env
+
 VENV_DIR := .venv-whispeer
 PYTHON := $(VENV_DIR)/bin/python
 PIP := $(PYTHON) -m pip

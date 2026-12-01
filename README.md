@@ -83,6 +83,16 @@ Useful debug targets still exist when you need to isolate a layer:
 
 Because GNU Make treats `--headless` as a make option, pass it after `--` when you want the test targets to consume it.
 
+### Local settings (.env)
+
+Real IPs, devices and ports live in a git-ignored `.env` that the Makefile loads automatically. Start from the template:
+
+```bash
+cp .env.example .env
+```
+
+Committed defaults stay on placeholder addresses (`192.168.1.x`); anything set in `.env` or on the `make` command line overrides them.
+
 ## Known Limitations
 
 - BLE is not fully stable yet in this beta stage.
