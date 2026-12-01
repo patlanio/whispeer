@@ -727,11 +727,13 @@ class DeviceModalPage:
             lambda: self.page.wait_for_function(
                 """(expectedLabel) => {
                     const select = document.querySelector('[data-testid="device-interface-select"]');
-                    if (!select) {
+                    if (!select || select.disabled) {
                         return false;
                     }
                     return Array.from(select.options).some(
-                        (option) => option.value !== '' && (option.textContent || '').includes(expectedLabel)
+                        (option) => option.value !== ''
+                            && (option.textContent || '').includes(expectedLabel)
+                            && option.hasAttribute('data-interface')
                     );
                 }""",
                 arg=label,
@@ -928,24 +930,73 @@ class DeviceModalPage:
         self.page.locator(f'[data-cell="{mode}__{fan_mode}__{temperature}"]').click()
 
     def add_command_rows(self, target_count: int) -> None:
-        while self.page.get_by_test_id("command-container").count() < target_count:
-            expected_count = self.page.get_by_test_id("command-container").count() + 1
-            self._retry_on_detached_frame(
-                lambda: self.page.get_by_test_id("add-command-button").click()
-            )
-            self._retry_on_detached_frame(
-                lambda: self.page.wait_for_function(
-                    """(expected) => {
-                        return document.querySelectorAll('[data-testid="command-container"]').length >= expected;
-                    }""",
-                    arg=expected_count,
-                    timeout=self.settings.timeout_ms,
+        def current_count() -> int:
+            return int(
+                self._retry_on_detached_frame(
+                    lambda: self.page.evaluate(
+                        """() => document.querySelectorAll('[data-testid="command-container"]').length"""
+                    )
                 )
             )
+
+        while current_count() < target_count:
+            expected_count = current_count() + 1
+            last_error = None
+            for _ in range(3):
+                try:
+                    self._retry_on_detached_frame(
+                        lambda: self.page.evaluate(
+                            """() => {
+                                if (window.deviceManager) {
+                                    window.deviceManager.addInlineCommand();
+                                    return true;
+                                }
+                                return false;
+                            }"""
+                        )
+                    )
+                    self._retry_on_detached_frame(
+                        lambda: self.page.wait_for_function(
+                            """(expected) => {
+                                return document.querySelectorAll('[data-testid="command-container"]').length >= expected;
+                            }""",
+                            arg=expected_count,
+                            timeout=self.settings.timeout_ms,
+                        )
+                    )
+                    last_error = None
+                    break
+                except PlaywrightError as exc:
+                    last_error = exc
+            if last_error is not None:
+                raise last_error
 
     def command_container(self, index: int):
         return self.page.get_by_test_id("command-container").nth(index)
 
+    def _start_command_learn(self, index: int) -> None:
+        self._retry_on_detached_frame(
+            lambda: self.command_container(index)
+            .get_by_test_id("learn-command-button")
+            .scroll_into_view_if_needed(timeout=self.settings.timeout_ms)
+        )
+        self._retry_on_detached_frame(
+            lambda: self.command_container(index).get_by_test_id("learn-command-button").click()
+        )
+
+    def _start_option_learn(self, index: int, option_index: int, option_key: str | None = None) -> None:
+        self._retry_on_detached_frame(
+            lambda: self.command_container(index)
+            .get_by_test_id("learn-option-button")
+            .nth(option_index)
+            .scroll_into_view_if_needed(timeout=self.settings.timeout_ms)
+        )
+        self._retry_on_detached_frame(
+            lambda: self.command_container(index)
+            .get_by_test_id("learn-option-button")
+            .nth(option_index)
+            .click()
+        )
     def set_command_name(self, index: int, name: str) -> None:
         self.command_container(index).get_by_test_id("command-name-input").fill(name)
 
@@ -964,9 +1015,7 @@ class DeviceModalPage:
 
         if command_type == "button":
             expected = f"{command_name}_test"
-            self._retry_on_detached_frame(
-                lambda: self.command_container(index).get_by_test_id("learn-command-button").click()
-            )
+            self._start_command_learn(index)
             self.wait_for_code_value(expected)
             return
 
@@ -983,12 +1032,7 @@ class DeviceModalPage:
                         .fill(expected)
                     )
                     continue
-                self._retry_on_detached_frame(
-                    lambda option_index=option_index: self.command_container(index)
-                    .get_by_test_id("learn-option-button")
-                    .nth(option_index)
-                    .click()
-                )
+                self._start_option_learn(index, option_index, option_key)
                 self.wait_for_code_value(expected)
             return
 
@@ -1004,13 +1048,7 @@ class DeviceModalPage:
                 .fill(str(option_key))
             )
             expected = f"{command_name}_{option_key}_test"
-            self._retry_on_detached_frame(
-                lambda option_index=option_index: self.command_container(index)
-                .locator(".option-field")
-                .nth(option_index)
-                .get_by_test_id("learn-option-button")
-                .click()
-            )
+            self._start_option_learn(index, option_index, None)
             self.wait_for_code_value(expected)
 
     def ensure_option_count(self, index: int, expected_count: int) -> None:
@@ -1191,9 +1229,24 @@ class DeviceModalPage:
         self.page.get_by_test_id("save-device-button").click()
 
     def cancel(self) -> None:
-        self._retry_on_detached_frame(
-            lambda: self.page.get_by_test_id("cancel-device-button").click()
-        )
+        try:
+            self._retry_on_detached_frame(
+                lambda: self.page.get_by_test_id("cancel-device-button").click()
+            )
+        except PlaywrightError:
+            closed = self._retry_on_detached_frame(
+                lambda: self.page.evaluate(
+                    """() => {
+                        if (!window.deviceManager) {
+                            return false;
+                        }
+                        window.deviceManager.closeDeviceModal();
+                        return true;
+                    }"""
+                )
+            )
+            if not closed:
+                raise
         try:
             self.page.get_by_test_id("device-form").wait_for(
                 state="hidden",

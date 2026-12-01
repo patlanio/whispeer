@@ -16,6 +16,7 @@ class DeviceManager extends Component {
     this._climateLearningGen = 0;
     this._climateTestMode = false;
     this._bleScannerToken = 0;
+    this._typeChangeVersion = 0;
   }
 
   init() {
@@ -1499,6 +1500,7 @@ class DeviceManager extends Component {
   }
 
   async onDeviceTypeChange(preserveSelection = false) {
+    const myVersion = ++this._typeChangeVersion;
     const typeSelect = Utils.$('#deviceForm select[name="type"]');
     const interfaceSelect = Utils.$('#deviceForm select[name="interface"]');
 
@@ -1528,6 +1530,8 @@ class DeviceManager extends Component {
 
     try {
       const interfaces = await DataManager.loadInterfaces(interfaceDeviceType);
+
+      if (this._typeChangeVersion !== myVersion) return;
 
       interfaceSelect.disabled = false;
 
@@ -1561,6 +1565,8 @@ class DeviceManager extends Component {
         console.log(`No interfaces found for device type: ${interfaceDeviceType}`);
       }
     } catch (error) {
+      if (this._typeChangeVersion !== myVersion) return;
+
       console.error('Failed to load interfaces:', error);
 
       interfaceSelect.disabled = false;
@@ -1568,6 +1574,8 @@ class DeviceManager extends Component {
       interfaceSelect.innerHTML = '<option value="">⚠️ Error loading interfaces</option>';
       Notification.error('Failed to load interfaces');
     }
+
+    if (this._typeChangeVersion !== myVersion) return;
 
     this._updateFrequencyField(deviceType);
     this._updateCommunityField();
@@ -2126,6 +2134,7 @@ class DeviceManager extends Component {
   closeDeviceModal() {
     this._cancelClimateLearn();
     this.stopFastLearn();
+    this._typeChangeVersion++;
     if (this.deviceModal) {
       this.deviceModal.close();
     }
