@@ -105,6 +105,14 @@ When `MQTT_UPSTREAM_HOST` is set, the dev broker bridges the Zigbee IR emitters 
 
 The emitter list is read when `make dev` (or `make mqtt-dev`) runs, so a device paired later appears after the next run.
 
+To keep a bridged device for offline tests, cache it:
+
+```bash
+make capture-mqtt   # writes .homeassistant-seed/mqtt/ir_emitters.json
+```
+
+The cache stores each emitter's Home Assistant discovery with names and IEEE addresses anonymized (`MQTT_CAPTURE_ARGS=--keep-identity` keeps them). `make test` replays it with `scripts/mqtt_ir_simulator.py` on the test broker: the same entities appear in `hass-test`, a learn request returns a deterministic code and every sent code is recorded on `whispeer-sim/<name>/last_sent`. In dev the simulator only starts when no upstream is configured.
+
 ## Known Limitations
 
 - BLE is not fully stable yet in this beta stage.

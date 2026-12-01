@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
+import unicodedata
 from pathlib import Path
 
 IR_PROPERTIES = {"learned_ir_code", "ir_code_to_send"}
@@ -148,6 +150,104 @@ def cmd_broker_config(args: argparse.Namespace) -> int:
     return 0
 
 
+IEEE_PATTERN = re.compile(r"0x[0-9a-fA-F]{16}")
+
+
+def _slug(text: str) -> str:
+    ascii_text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9]+", "_", ascii_text.lower()).strip("_")
+
+
+def parse_dump(text: str) -> dict[str, str]:
+    """Parse ``mosquitto_sub -v`` output (``<topic> <payload>`` per line)."""
+    messages: dict[str, str] = {}
+    for line in text.splitlines():
+        topic, _, payload = line.partition(" ")
+        if topic and payload and "/" in topic:
+            messages[topic] = payload
+    return messages
+
+
+class _Anonymizer:
+    """Replace real names and IEEE addresses with stable placeholders."""
+
+    def __init__(self) -> None:
+        self._names: dict[str, str] = {}
+        self._ieees: dict[str, str] = {}
+
+    def name(self, real: str) -> str:
+        if real not in self._names:
+            self._names[real] = f"IR Emitter {len(self._names) + 1}"
+        return self._names[real]
+
+    def _ieee(self, match: re.Match) -> str:
+        real = match.group(0).lower()
+        if real not in self._ieees:
+            self._ieees[real] = f"0x{len(self._ieees) + 1:016x}"
+        return self._ieees[real]
+
+    def text(self, value: str) -> str:
+        for real, fake in self._names.items():
+            value = value.replace(real, fake).replace(_slug(real), _slug(fake))
+        return IEEE_PATTERN.sub(self._ieee, value)
+
+
+def build_cache(
+    devices: list,
+    discovery: dict[str, str],
+    *,
+    base_topic: str = "zigbee2mqtt",
+    only: set[str] | None = None,
+    keep_identity: bool = False,
+) -> dict:
+    anonymizer = _Anonymizer()
+    cached: list[dict] = []
+    for emitter in find_ir_emitters(devices, only):
+        ieee = emitter["ieee"]
+        name = emitter["friendly_name"]
+        topics = {
+            topic: payload
+            for topic, payload in discovery.items()
+            if f"/{ieee}/" in topic and topic.endswith("/config")
+        }
+        if not topics:
+            continue
+        if not keep_identity:
+            anonymizer.name(name)
+        convert = (lambda value: value) if keep_identity else anonymizer.text
+        cached.append(
+            {
+                "ieee": convert(ieee),
+                "friendly_name": convert(name),
+                "model": emitter["model"],
+                "vendor": emitter["vendor"],
+                "discovery": {convert(t): convert(p) for t, p in sorted(topics.items())},
+                "state": {"learned_ir_code": ""},
+            }
+        )
+    return {"base_topic": base_topic, "devices": cached}
+
+
+def cmd_capture(args: argparse.Namespace) -> int:
+    only = {item.strip().lower() for item in (args.only or "").split(",") if item.strip()}
+    discovery = parse_dump(args.discovery_dump.read_text(encoding="utf-8"))
+    cache = build_cache(
+        _load_devices(args.devices_json),
+        discovery,
+        base_topic=args.base_topic,
+        only=only or None,
+        keep_identity=args.keep_identity,
+    )
+    if not cache["devices"]:
+        print("mqtt_dev: no IR emitter discovery found; is make dev running with a bridge?", file=sys.stderr)
+        return 1
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(cache, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    for device in cache["devices"]:
+        print(f"mqtt_dev: cached {device['friendly_name']} ({device['model']}, {len(device['discovery'])} entities)")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -160,6 +260,15 @@ def build_parser() -> argparse.ArgumentParser:
     cfg.add_argument("--devices-json", type=Path, help="Zigbee2MQTT bridge/devices payload")
     cfg.add_argument("--only", default="", help="Comma-separated IEEE addresses or names")
     cfg.set_defaults(func=cmd_broker_config)
+
+    cap = sub.add_parser("capture", help="Cache bridged IR emitters for the test simulator.")
+    cap.add_argument("--discovery-dump", required=True, type=Path)
+    cap.add_argument("--devices-json", required=True, type=Path)
+    cap.add_argument("--output", required=True, type=Path)
+    cap.add_argument("--base-topic", default="zigbee2mqtt")
+    cap.add_argument("--only", default="")
+    cap.add_argument("--keep-identity", action="store_true", help="Keep real names/IEEE")
+    cap.set_defaults(func=cmd_capture)
     return parser
 
 

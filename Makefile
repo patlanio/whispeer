@@ -59,6 +59,23 @@ Z2M_BASE_TOPIC ?= zigbee2mqtt
 Z2M_IR_DEVICES ?=
 DEV_NETWORK ?= whispeer-dev
 TEST_NETWORK ?= whispeer-test
+# Cached (anonymized) IR emitters replayed by the simulator in test, and in dev
+# when there is no upstream. Refresh with `make capture-mqtt`.
+MQTT_CACHE_FILE ?= .homeassistant-seed/mqtt/ir_emitters.json
+MQTT_SIM_DEV_CONTAINER ?= mqtt-sim-dev
+MQTT_SIM_TEST_CONTAINER ?= mqtt-sim-test
+
+# Args: container, network, broker host
+define start_mqtt_simulator
+	@if [ -n "$$(docker ps -aq -f name=^/$(1)$$)" ]; then docker rm -f $(1) >/dev/null; fi
+	@if [ -f "$(MQTT_CACHE_FILE)" ]; then \
+		docker run -d --name $(1) --network $(2) --restart=no \
+		  -v "$(CURDIR)/scripts/mqtt_ir_simulator.py:/whispeer/mqtt_ir_simulator.py:ro" \
+		  -v "$(CURDIR)/$(MQTT_CACHE_FILE):/whispeer/ir_emitters.json:ro" \
+		  --entrypoint python3 $(HA_IMAGE) -u /whispeer/mqtt_ir_simulator.py \
+		  --host $(3) --cache /whispeer/ir_emitters.json >/dev/null && echo "Started $(1) from $(MQTT_CACHE_FILE)"; \
+	fi
+endef
 
 .DEFAULT_GOAL := help
 
@@ -71,7 +88,7 @@ FRONTEND_MARK_EXPR := integration or e2e or rf_fast
 
 .PHONY: help install setup setup-dev setup-test setup_broadlink configure-dev-runtime dev r l test test_backend test_frontend test_frontend_dev test_frontend_run --headless --human \
 	hass-dev hass-test wait-dev wait-test stop-dev stop-test refresh-seed \
-	mqtt-dev mqtt-test stop-mqtt-dev stop-mqtt-test \
+	mqtt-dev mqtt-test stop-mqtt-dev stop-mqtt-test mqtt-sim-dev capture-mqtt \
 	clean-test-state
 
 --headless:
@@ -93,7 +110,8 @@ help:
 	@printf "  make test_frontend_dev  Run websocket integration + one-tab RSpec-style E2E against hass-dev\n"
 	@printf "  make setup_broadlink    Override Broadlink IPs in the dev runtime\n"
 	@printf "  make mqtt-dev           (Re)start the dev MQTT broker on port $(MQTT_DEV_PORT), bridged to MQTT_UPSTREAM_HOST\n"
-	@printf "  make mqtt-test          (Re)start the test MQTT broker on port $(MQTT_TEST_PORT)\n"
+	@printf "  make mqtt-test          (Re)start the test MQTT broker on port $(MQTT_TEST_PORT) with the IR simulator\n"
+	@printf "  make capture-mqtt       Cache the bridged IR emitters into $(MQTT_CACHE_FILE)\n"
 	@printf "  make refresh-seed       Refresh the committed seed from $(DEV_CONTAINER)\n"
 
 $(VENV_DIR)/.deps-installed: requirements_dev.txt requirements_test.txt
@@ -136,9 +154,11 @@ stop-test:
 	@if [ -n "$$(docker ps -aq -f name=^/$(TEST_CONTAINER)$$)" ]; then docker rm -f $(TEST_CONTAINER); fi
 
 stop-mqtt-dev:
+	@if [ -n "$$(docker ps -aq -f name=^/$(MQTT_SIM_DEV_CONTAINER)$$)" ]; then docker rm -f $(MQTT_SIM_DEV_CONTAINER); fi
 	@if [ -n "$$(docker ps -aq -f name=^/$(MQTT_DEV_CONTAINER)$$)" ]; then docker rm -f $(MQTT_DEV_CONTAINER); fi
 
 stop-mqtt-test:
+	@if [ -n "$$(docker ps -aq -f name=^/$(MQTT_SIM_TEST_CONTAINER)$$)" ]; then docker rm -f $(MQTT_SIM_TEST_CONTAINER); fi
 	@if [ -n "$$(docker ps -aq -f name=^/$(MQTT_TEST_CONTAINER)$$)" ]; then docker rm -f $(MQTT_TEST_CONTAINER); fi
 
 # Only reads Zigbee2MQTT's retained device list upstream; never publishes there.
@@ -162,6 +182,22 @@ mqtt-dev: install stop-mqtt-dev
 	  -v "$(CURDIR)/$(MQTT_DEV_DIR):/mosquitto/config:ro" \
 	  -p 127.0.0.1:$(MQTT_DEV_PORT):1883 \
 	  $(MQTT_IMAGE)
+	@if ! grep -q "^connection " $(MQTT_DEV_DIR)/mosquitto.conf; then \
+		$(MAKE) --no-print-directory mqtt-sim-dev; \
+	fi
+
+mqtt-sim-dev:
+	$(call start_mqtt_simulator,$(MQTT_SIM_DEV_CONTAINER),$(DEV_NETWORK),$(MQTT_DEV_CONTAINER))
+
+# Cache the IR emitters currently bridged into mqtt-dev (names/IEEE anonymized
+# unless MQTT_CAPTURE_ARGS=--keep-identity).
+capture-mqtt: install
+	@test -n "$$(docker ps -q -f name=^/$(MQTT_DEV_CONTAINER)$$)" || (echo "$(MQTT_DEV_CONTAINER) is not running; run make dev first." && exit 1)
+	docker exec $(MQTT_DEV_CONTAINER) mosquitto_sub -t 'homeassistant/#' -v -W 3 > $(MQTT_DEV_DIR)/discovery_dump.txt || true
+	docker exec $(MQTT_DEV_CONTAINER) mosquitto_sub -t '$(Z2M_BASE_TOPIC)/bridge/devices' -C 1 -W 3 > $(MQTT_DEV_DIR)/bridged_devices.json || true
+	$(PYTHON) scripts/mqtt_dev.py capture --discovery-dump $(MQTT_DEV_DIR)/discovery_dump.txt \
+	  --devices-json $(MQTT_DEV_DIR)/bridged_devices.json --output $(MQTT_CACHE_FILE) \
+	  --base-topic "$(Z2M_BASE_TOPIC)" --only "$(Z2M_IR_DEVICES)" $(MQTT_CAPTURE_ARGS)
 
 mqtt-test: install stop-mqtt-test
 	@mkdir -p $(MQTT_TEST_DIR)
@@ -174,6 +210,7 @@ mqtt-test: install stop-mqtt-test
 	  -v "$(CURDIR)/$(MQTT_TEST_DIR):/mosquitto/config:ro" \
 	  -p 127.0.0.1:$(MQTT_TEST_PORT):1883 \
 	  $(MQTT_IMAGE)
+	$(call start_mqtt_simulator,$(MQTT_SIM_TEST_CONTAINER),$(TEST_NETWORK),$(MQTT_TEST_CONTAINER))
 
 hass-dev: install
 	$(MAKE) stop-dev
