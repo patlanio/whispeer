@@ -1158,6 +1158,10 @@ def describe_whispeer_rspec():
         )
         def it_shows_buttons_switches_selects_and_numbers(prepared_suite):
             _open_other_devices(prepared_suite)
+            # count() does not wait; let the dashboard cards render first.
+            prepared_suite.page.get_by_role("switch").first.wait_for(
+                state="visible", timeout=prepared_suite.settings.timeout_ms
+            )
             summary = prepared_suite.other_devices.global_control_summary()
             assert summary["switches"] >= 6
             assert summary["spinbuttons"] >= 1
