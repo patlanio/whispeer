@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
-from typing import Any
+from typing import Any, Iterator
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er, device_registry as dr
@@ -331,7 +331,7 @@ class HassClient:
         # Discover via the device registry (not live remote states) so stored
         # codes are still found when a hub is offline or unavailable.
         device_registry = dr.async_get(self._hass)
-        for dev in device_registry.devices.values():
+        for dev in iter_device_entries(device_registry):
             manufacturer = (dev.manufacturer or "").lower()
             prefix = _get_storage_file_prefix(manufacturer)
             if prefix and prefix not in prefixes:
@@ -523,6 +523,19 @@ class HassClient:
         )
         return None
 
+
+
+def iter_device_entries(device_registry: Any) -> Iterator[Any]:
+    """Yield every device entry without the deprecated mapping access.
+
+    Newer Home Assistant versions yield entries when iterating
+    ``registry.devices``; older ones yield device ids.
+    """
+    for item in device_registry.devices:
+        if isinstance(item, str):
+            item = device_registry.async_get(item)
+        if item is not None:
+            yield item
 
 
 def _ensure_base64(data: str) -> str:

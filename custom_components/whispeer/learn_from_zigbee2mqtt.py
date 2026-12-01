@@ -20,6 +20,7 @@ from typing import Any, Awaitable, Callable
 
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
+from .hass_client import iter_device_entries
 from .learn_provider import LearnProvider, LearnSession
 from .test_support import get_test_harness
 
@@ -55,7 +56,7 @@ def discover_emitters(hass: Any, base_topic: str = DEFAULT_BASE_TOPIC) -> list[d
     device_registry = dr.async_get(hass)
     entity_registry = er.async_get(hass)
     emitters: list[dict] = []
-    for device in device_registry.devices.values():
+    for device in iter_device_entries(device_registry):
         ieee = _identifier_ieee(device)
         if not ieee:
             continue
