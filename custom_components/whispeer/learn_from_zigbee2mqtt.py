@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from typing import Any, Awaitable, Callable
 
 from homeassistant.helpers import device_registry as dr, entity_registry as er
@@ -31,6 +32,8 @@ DEFAULT_BASE_TOPIC = "zigbee2mqtt"
 IDENTIFIER_PREFIX = "zigbee2mqtt_"
 LEARNED_CODE_KEY = "learned_ir_code"
 LEARN_TIMEOUT = 30
+# Allowed clock skew between Zigbee2MQTT and Home Assistant hosts.
+TIMESTAMP_SLACK_MS = 5000
 
 
 def _identifier_ieee(device: Any) -> str | None:
@@ -108,17 +111,41 @@ async def _default_subscribe(
     return await mqtt.async_subscribe(hass, topic, callback)
 
 
-def _extract_learned_code(payload: Any) -> str | None:
+def _extract_learned_code(payload: Any) -> tuple[str | None, int | None]:
+    """Return ``(learned_ir_code, learned_ir_timings.timestamp)`` from a state message."""
     if isinstance(payload, (bytes, bytearray)):
         payload = payload.decode("utf-8", errors="ignore")
     try:
         data = json.loads(payload)
     except (TypeError, ValueError):
-        return None
+        return None, None
     if not isinstance(data, dict):
-        return None
+        return None, None
     code = data.get(LEARNED_CODE_KEY)
-    return code if isinstance(code, str) and code else None
+    timings = data.get("learned_ir_timings")
+    timestamp = timings.get("timestamp") if isinstance(timings, dict) else None
+    return (
+        code if isinstance(code, str) and code else None,
+        timestamp if isinstance(timestamp, (int, float)) else None,
+    )
+
+
+def is_new_learn_result(
+    code: str | None, timestamp: int | None, *, baseline: str | None, started_ms: float
+) -> bool:
+    """Tell a fresh learn result apart from a repeated state report.
+
+    Zigbee2MQTT repeats the last ``learned_ir_code`` in every state message
+    (temperature, battery...). Emitters that report ``learned_ir_timings``
+    stamp each learn result, so a stamp newer than the session start marks a
+    new result even when the code is identical (same button learned twice).
+    Without a stamp, only a code different from the previous one counts.
+    """
+    if not code:
+        return False
+    if timestamp is not None:
+        return timestamp >= started_ms - TIMESTAMP_SLACK_MS
+    return code != baseline
 
 
 class Zigbee2MqttLearnProvider(LearnProvider):
@@ -149,10 +176,7 @@ class Zigbee2MqttLearnProvider(LearnProvider):
     async def start(self, session: LearnSession, emitter: dict | None = None) -> None:
         """Ask the emitter to learn and wait for a new ``learned_ir_code``.
 
-        Zigbee2MQTT repeats the last learned code in every state message
-        (temperature reports included), so only a code different from the one
-        known when learning started counts as new. Learning the exact same
-        button twice in a row therefore ends in a timeout.
+        See ``is_new_learn_result`` for how repeated state reports are ignored.
         """
         topic = resolve_topic(self._hass, emitter, session.hub_entity_id)
         if not topic:
@@ -163,14 +187,17 @@ class Zigbee2MqttLearnProvider(LearnProvider):
 
         state = self._hass.states.get(session.hub_entity_id)
         baseline = state.state if state is not None else None
+        started_ms = time.time() * 1000
         loop = asyncio.get_running_loop()
         learned: asyncio.Future[str] = loop.create_future()
 
         def _on_message(msg: Any) -> None:
             if getattr(msg, "retain", False) or learned.done():
                 return
-            code = _extract_learned_code(getattr(msg, "payload", None))
-            if code and code != baseline:
+            code, timestamp = _extract_learned_code(getattr(msg, "payload", None))
+            if is_new_learn_result(
+                code, timestamp, baseline=baseline, started_ms=started_ms
+            ):
                 learned.set_result(code)
 
         unsubscribe: Callable[[], None] | None = None

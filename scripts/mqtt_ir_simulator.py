@@ -85,6 +85,12 @@ class Simulator:
         self.counters[name] += 1
         code = synthetic_code(name, self.counters[name])
         self.states[name]["learned_ir_code"] = code
+        # Real emitters stamp each learn result; periodic reports carry "".
+        self.states[name]["learned_ir_timings"] = {
+            "modulation": 38000,
+            "timestamp": int(time.time() * 1000),
+            "timings": [],
+        }
         self._publish_state(name)
         self.client.publish(f"{SIM_PREFIX}/{name}/last_learned", code, retain=True)
         print(f"simulator: {name} learned code #{self.counters[name]}", flush=True)

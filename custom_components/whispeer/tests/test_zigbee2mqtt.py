@@ -131,3 +131,48 @@ def test_resolve_topic_prefers_registry(monkeypatch) -> None:
     )
     monkeypatch.setattr(z2m, "discover_emitters", lambda hass, base_topic="": [])
     assert z2m.resolve_topic(None, EMITTER) == TOPIC
+
+
+@pytest.mark.backend
+@pytest.mark.whispeer_title(
+    "Accepts the same code learned twice when learned_ir_timings carries a fresh timestamp."
+)
+def test_learn_accepts_repeated_code_with_fresh_timestamp(no_registry) -> None:
+    import time
+
+    mqtt = FakeMqtt()
+
+    def _respond(topic: str, payload: dict) -> None:
+        now_ms = int(time.time() * 1000)
+        # Periodic report after wake-up: old code, no timings stamp.
+        mqtt.deliver(TOPIC, {"learned_ir_code": "SAME", "learned_ir_timings": ""})
+        # Stale stamp from the previous learn.
+        mqtt.deliver(
+            TOPIC,
+            {"learned_ir_code": "SAME", "learned_ir_timings": {"timestamp": now_ms - 60_000}},
+        )
+        # Fresh learn result with the identical code.
+        mqtt.deliver(
+            TOPIC,
+            {"learned_ir_code": "SAME", "learned_ir_timings": {"timestamp": now_ms}},
+        )
+
+    mqtt.on_publish = _respond
+    provider = _provider(mqtt, {EMITTER["entity_id"]: "SAME"})
+    session = LearnSession("s3", "ir", EMITTER["entity_id"])
+
+    asyncio.run(provider.start(session, EMITTER))
+
+    assert session.status == "completed"
+    assert session.command_data == "SAME"
+
+
+@pytest.mark.backend
+@pytest.mark.whispeer_title("Ignores repeated state reports that only echo the previous learned code.")
+def test_is_new_learn_result_rules() -> None:
+    started = 1_000_000.0
+    assert not z2m.is_new_learn_result("A", None, baseline="A", started_ms=started)
+    assert z2m.is_new_learn_result("B", None, baseline="A", started_ms=started)
+    assert z2m.is_new_learn_result("A", 1_000_500, baseline="A", started_ms=started)
+    assert not z2m.is_new_learn_result("B", 900_000, baseline="A", started_ms=started)
+    assert not z2m.is_new_learn_result(None, 1_000_500, baseline="A", started_ms=started)
