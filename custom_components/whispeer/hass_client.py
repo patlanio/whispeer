@@ -328,15 +328,10 @@ class HassClient:
         result: list[dict] = []
 
         prefixes: dict[str, str] = {}
-        entity_registry = er.async_get(self._hass)
+        # Discover via the device registry (not live remote states) so stored
+        # codes are still found when a hub is offline or unavailable.
         device_registry = dr.async_get(self._hass)
-        for state in self._hass.states.async_all("remote"):
-            entry = entity_registry.async_get(state.entity_id)
-            if not (entry and entry.device_id):
-                continue
-            dev = device_registry.async_get(entry.device_id)
-            if not dev:
-                continue
+        for dev in device_registry.devices.values():
             manufacturer = (dev.manufacturer or "").lower()
             prefix = _get_storage_file_prefix(manufacturer)
             if prefix and prefix not in prefixes:
