@@ -44,6 +44,22 @@ EFFECTIVE_WHISPEER_SLOWMO_MS := $(if $(filter --human,$(MAKECMDGOALS)),$(WHISPEE
 BROADLINK_RM4_MINI_IP ?= 192.168.1.7
 BROADLINK_RM4_PRO_IP ?= 192.168.1.8
 
+# MQTT: local brokers for dev/test. The dev broker can bridge Zigbee2MQTT IR
+# emitters from an upstream broker (MQTT_UPSTREAM_HOST, empty = no bridge).
+MQTT_IMAGE ?= eclipse-mosquitto:2
+MQTT_DEV_CONTAINER ?= mqtt-dev
+MQTT_TEST_CONTAINER ?= mqtt-test
+MQTT_DEV_PORT ?= 3125
+MQTT_TEST_PORT ?= 3126
+MQTT_DEV_DIR := $(RUNTIME_DIR)/mqtt-dev
+MQTT_TEST_DIR := $(RUNTIME_DIR)/mqtt-test
+MQTT_UPSTREAM_HOST ?=
+MQTT_UPSTREAM_PORT ?= 1883
+Z2M_BASE_TOPIC ?= zigbee2mqtt
+Z2M_IR_DEVICES ?=
+DEV_NETWORK ?= whispeer-dev
+TEST_NETWORK ?= whispeer-test
+
 .DEFAULT_GOAL := help
 
 
@@ -55,6 +71,7 @@ FRONTEND_MARK_EXPR := integration or e2e or rf_fast
 
 .PHONY: help install setup setup-dev setup-test setup_broadlink configure-dev-runtime dev r l test test_backend test_frontend test_frontend_dev test_frontend_run --headless --human \
 	hass-dev hass-test wait-dev wait-test stop-dev stop-test refresh-seed \
+	mqtt-dev mqtt-test stop-mqtt-dev stop-mqtt-test \
 	clean-test-state
 
 --headless:
@@ -75,6 +92,8 @@ help:
 	@printf "                         Pass -- --human to run headed with slower motion for manual following\n"
 	@printf "  make test_frontend_dev  Run websocket integration + one-tab RSpec-style E2E against hass-dev\n"
 	@printf "  make setup_broadlink    Override Broadlink IPs in the dev runtime\n"
+	@printf "  make mqtt-dev           (Re)start the dev MQTT broker on port $(MQTT_DEV_PORT), bridged to MQTT_UPSTREAM_HOST\n"
+	@printf "  make mqtt-test          (Re)start the test MQTT broker on port $(MQTT_TEST_PORT)\n"
 	@printf "  make refresh-seed       Refresh the committed seed from $(DEV_CONTAINER)\n"
 
 $(VENV_DIR)/.deps-installed: requirements_dev.txt requirements_test.txt
@@ -93,11 +112,13 @@ setup-dev: install
 	@test -d $(SEED_DIR) || (echo "Missing seed at $(SEED_DIR). Run make refresh-seed after creating $(DEV_CONTAINER)." && exit 1)
 	$(PYTHON) scripts/homeassistant_seed.py sync --seed $(SEED_DIR) --target $(DEV_CONFIG_DIR) --clean
 	$(PYTHON) scripts/homeassistant_seed.py patch-broadlink --target $(DEV_CONFIG_DIR) --rm4-mini-ip "$(BROADLINK_RM4_MINI_IP)" --rm4-pro-ip "$(BROADLINK_RM4_PRO_IP)"
+	$(PYTHON) scripts/homeassistant_seed.py patch-mqtt --target $(DEV_CONFIG_DIR) --broker $(MQTT_DEV_CONTAINER)
 
 setup-test: install clean-test-state
 	@test -d $(SEED_DIR) || (echo "Missing seed at $(SEED_DIR). Run make refresh-seed after creating $(DEV_CONTAINER)." && exit 1)
 	$(PYTHON) scripts/homeassistant_seed.py sync --seed $(SEED_DIR) --target $(TEST_CONFIG_DIR) --clean
 	$(PYTHON) scripts/homeassistant_seed.py patch-broadlink --target $(TEST_CONFIG_DIR) --rm4-mini-ip "$(BROADLINK_RM4_MINI_IP)" --rm4-pro-ip "$(BROADLINK_RM4_PRO_IP)"
+	$(PYTHON) scripts/homeassistant_seed.py patch-mqtt --target $(TEST_CONFIG_DIR) --broker $(MQTT_TEST_CONTAINER)
 
 
 setup_broadlink: install
@@ -106,6 +127,7 @@ setup_broadlink: install
 	@test -d $(SEED_DIR) || (echo "Missing seed at $(SEED_DIR). Run make refresh-seed after creating $(DEV_CONTAINER)." && exit 1)
 	$(PYTHON) scripts/homeassistant_seed.py sync --seed $(SEED_DIR) --target $(DEV_CONFIG_DIR) --clean
 	$(PYTHON) scripts/homeassistant_seed.py patch-broadlink --target $(DEV_CONFIG_DIR) --rm4-mini-ip "$(BROADLINK_RM4_MINI_IP)" --rm4-pro-ip "$(BROADLINK_RM4_PRO_IP)"
+	$(PYTHON) scripts/homeassistant_seed.py patch-mqtt --target $(DEV_CONFIG_DIR) --broker $(MQTT_DEV_CONTAINER)
 
 stop-dev:
 	@if [ -n "$$(docker ps -aq -f name=^/$(DEV_CONTAINER)$$)" ]; then docker rm -f $(DEV_CONTAINER); fi
@@ -113,11 +135,53 @@ stop-dev:
 stop-test:
 	@if [ -n "$$(docker ps -aq -f name=^/$(TEST_CONTAINER)$$)" ]; then docker rm -f $(TEST_CONTAINER); fi
 
+stop-mqtt-dev:
+	@if [ -n "$$(docker ps -aq -f name=^/$(MQTT_DEV_CONTAINER)$$)" ]; then docker rm -f $(MQTT_DEV_CONTAINER); fi
+
+stop-mqtt-test:
+	@if [ -n "$$(docker ps -aq -f name=^/$(MQTT_TEST_CONTAINER)$$)" ]; then docker rm -f $(MQTT_TEST_CONTAINER); fi
+
+# Only reads Zigbee2MQTT's retained device list upstream; never publishes there.
+mqtt-dev: install stop-mqtt-dev
+	@mkdir -p $(MQTT_DEV_DIR)
+	@docker network inspect $(DEV_NETWORK) >/dev/null 2>&1 || docker network create $(DEV_NETWORK) >/dev/null
+	@: > $(MQTT_DEV_DIR)/upstream_devices.json
+	@if [ -n "$(MQTT_UPSTREAM_HOST)" ]; then \
+		docker run --rm $(MQTT_IMAGE) mosquitto_sub -h $(MQTT_UPSTREAM_HOST) -p $(MQTT_UPSTREAM_PORT) \
+		  -t '$(Z2M_BASE_TOPIC)/bridge/devices' -C 1 -W 10 > $(MQTT_DEV_DIR)/upstream_devices.json \
+		  || echo "Warning: could not read $(Z2M_BASE_TOPIC)/bridge/devices from $(MQTT_UPSTREAM_HOST):$(MQTT_UPSTREAM_PORT)"; \
+	fi
+	$(PYTHON) scripts/mqtt_dev.py broker-config --output $(MQTT_DEV_DIR)/mosquitto.conf \
+	  --upstream-host "$(MQTT_UPSTREAM_HOST)" --upstream-port $(MQTT_UPSTREAM_PORT) \
+	  --base-topic "$(Z2M_BASE_TOPIC)" --devices-json $(MQTT_DEV_DIR)/upstream_devices.json \
+	  --only "$(Z2M_IR_DEVICES)"
+	docker run -d \
+	  --name $(MQTT_DEV_CONTAINER) \
+	  --network $(DEV_NETWORK) \
+	  --restart=unless-stopped \
+	  -v "$(CURDIR)/$(MQTT_DEV_DIR):/mosquitto/config:ro" \
+	  -p 127.0.0.1:$(MQTT_DEV_PORT):1883 \
+	  $(MQTT_IMAGE)
+
+mqtt-test: install stop-mqtt-test
+	@mkdir -p $(MQTT_TEST_DIR)
+	@docker network inspect $(TEST_NETWORK) >/dev/null 2>&1 || docker network create $(TEST_NETWORK) >/dev/null
+	$(PYTHON) scripts/mqtt_dev.py broker-config --output $(MQTT_TEST_DIR)/mosquitto.conf
+	docker run -d \
+	  --name $(MQTT_TEST_CONTAINER) \
+	  --network $(TEST_NETWORK) \
+	  --restart=no \
+	  -v "$(CURDIR)/$(MQTT_TEST_DIR):/mosquitto/config:ro" \
+	  -p 127.0.0.1:$(MQTT_TEST_PORT):1883 \
+	  $(MQTT_IMAGE)
+
 hass-dev: install
 	$(MAKE) stop-dev
 	$(MAKE) setup-dev
+	$(MAKE) mqtt-dev
 	docker run -d \
 	  --name $(DEV_CONTAINER) \
+	  --network $(DEV_NETWORK) \
 	  -v "$(CURDIR)/$(DEV_CONFIG_DIR):/config" \
 	  -v "$(CURDIR)/custom_components:$(CUSTOM_COMPONENTS_CONTAINER_DIR):ro" \
 	  --privileged \
@@ -131,8 +195,10 @@ hass-dev: install
 hass-test: install
 	$(MAKE) stop-test
 	$(MAKE) setup-test
+	$(MAKE) mqtt-test
 	docker run -d \
 	  --name $(TEST_CONTAINER) \
+	  --network $(TEST_NETWORK) \
 	  -v "$(CURDIR)/$(TEST_CONFIG_DIR):/config" \
 	  -v "$(CURDIR)/custom_components:$(CUSTOM_COMPONENTS_CONTAINER_DIR):ro" \
 	  --privileged \

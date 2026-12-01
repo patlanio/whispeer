@@ -93,6 +93,18 @@ cp .env.example .env
 
 Committed defaults stay on placeholder addresses (`192.168.1.x`); anything set in `.env` or on the `make` command line overrides them.
 
+### Zigbee IR emitters over MQTT
+
+`make dev` and `make test` also start a local Mosquitto broker (`mqtt-dev` on port `3125`, `mqtt-test` on `3126`) and the Home Assistant runtimes come up with the MQTT integration already pointing at it.
+
+When `MQTT_UPSTREAM_HOST` is set, the dev broker bridges the Zigbee IR emitters that an existing Zigbee2MQTT publishes there (for example a ZG-IR01 or ZS06). No second Zigbee coordinator is needed:
+
+- Only IR emitters are bridged (devices exposing `learned_ir_code` / `ir_code_to_send`); `Z2M_IR_DEVICES` narrows the list.
+- In: their Home Assistant discovery, their state and `bridge/state`. Out: only their `/set` topics, so learning and sending reach the real device.
+- `bridge/request` is never bridged: the upstream Zigbee2MQTT and Home Assistant configuration cannot be changed from dev.
+
+The emitter list is read when `make dev` (or `make mqtt-dev`) runs, so a device paired later appears after the next run.
+
 ## Known Limitations
 
 - BLE is not fully stable yet in this beta stage.

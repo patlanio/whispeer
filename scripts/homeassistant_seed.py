@@ -188,6 +188,47 @@ def patch_broadlink_hosts(
     return True
 
 
+MQTT_ENTRY_ID = "whispeermqttlocalbroker0001"
+
+
+def patch_mqtt_broker(target_dir: Path, *, broker: str, port: int = 1883) -> bool:
+    """Add (or update) an MQTT config entry pointing at the local broker."""
+    broker = (broker or "").strip()
+    if not broker:
+        return False
+
+    payload = _load_config_entries(target_dir)
+    entries = payload.setdefault("data", {}).setdefault("entries", [])
+    entry = next((item for item in entries if item.get("domain") == "mqtt"), None)
+    if entry is None:
+        timestamp = "2026-01-01T00:00:00+00:00"
+        entry = {
+            "created_at": timestamp,
+            "data": {},
+            "disabled_by": None,
+            "discovery_keys": {},
+            "domain": "mqtt",
+            "entry_id": MQTT_ENTRY_ID,
+            "minor_version": 2,
+            "modified_at": timestamp,
+            "options": {},
+            "pref_disable_new_entities": False,
+            "pref_disable_polling": False,
+            "source": "user",
+            "subentries": [],
+            "title": broker,
+            "unique_id": None,
+            "version": 1,
+        }
+        entries.append(entry)
+
+    entry["data"] = {"broker": broker, "port": int(port)}
+    entry["options"] = {"discovery": True, "discovery_prefix": "homeassistant"}
+    entry["title"] = broker
+    _write_config_entries(target_dir, payload)
+    return True
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Manage the committed Home Assistant seed.")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -204,6 +245,14 @@ def build_parser() -> argparse.ArgumentParser:
     patch_parser.add_argument("--target", required=True, type=Path)
     patch_parser.add_argument("--rm4-mini-ip", default="")
     patch_parser.add_argument("--rm4-pro-ip", default="")
+
+    mqtt_parser = subparsers.add_parser(
+        "patch-mqtt",
+        help="Point the MQTT integration of a runtime at a local broker.",
+    )
+    mqtt_parser.add_argument("--target", required=True, type=Path)
+    mqtt_parser.add_argument("--broker", default="")
+    mqtt_parser.add_argument("--port", default=1883, type=int)
 
     curate_parser = subparsers.add_parser(
         "curate",
@@ -228,6 +277,10 @@ def main() -> int:
             rm4mini_ip=args.rm4_mini_ip,
             rm4pro_ip=args.rm4_pro_ip,
         )
+        return 0
+
+    if args.command == "patch-mqtt":
+        patch_mqtt_broker(args.target, broker=args.broker, port=args.port)
         return 0
 
     if args.command == "curate":
