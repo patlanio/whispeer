@@ -60,6 +60,13 @@ def _pick_learn_provider(device_type: str, manufacturer: str, hass) -> LearnProv
 # they do (~1.5-2 s). Nothing reports that state, so wait it out per hub.
 LEARN_COOLDOWN_SECONDS = 2.0
 _LAST_LEARN_END: Dict[str, float] = {}
+# Running learn/sweep tasks by session id, so the panel can stop them.
+_LEARN_TASKS: Dict[str, asyncio.Future] = {}
+
+
+def _track_learn_task(session_id: str, task: asyncio.Future) -> None:
+    _LEARN_TASKS[session_id] = task
+    task.add_done_callback(lambda _task: _LEARN_TASKS.pop(session_id, None))
 
 
 def _ok(message: str, **extra: Any) -> dict:
@@ -572,22 +579,22 @@ class WhispeerApiClient:
                 session_id=session_id,
                 provider=provider.NAME,
             )
-            asyncio.ensure_future(
+            _track_learn_task(session_id, asyncio.ensure_future(
                 self._test_harness.async_run_session_override(
                     session,
                     learn_override,
                     default_phase=session.phase,
                     journal_category="learn",
                 )
-            )
+            ))
         elif zigbee:
-            asyncio.ensure_future(
+            _track_learn_task(session_id, asyncio.ensure_future(
                 self._run_learn_session(entity_id, session, provider.start(session, emitter))
-            )
+            ))
         else:
-            asyncio.ensure_future(
+            _track_learn_task(session_id, asyncio.ensure_future(
                 self._run_learn_session(entity_id, session, provider.start(session))
-            )
+            ))
 
         return _ok(
             f"Learning session started on {entity_id}",
@@ -646,21 +653,34 @@ class WhispeerApiClient:
                 "override_selected",
                 session_id=session_id,
             )
-            asyncio.ensure_future(
+            _track_learn_task(session_id, asyncio.ensure_future(
                 self._test_harness.async_run_session_override(
                     session,
                     frequency_override,
                     default_phase=session.phase,
                     journal_category="frequency",
                 )
-            )
+            ))
         else:
-            asyncio.ensure_future(provider.find_frequency(session))
+            _track_learn_task(session_id, asyncio.ensure_future(provider.find_frequency(session)))
 
         return _ok(
             f"Frequency sweep started on {entity_id}",
             session_id=session_id,
         )
+
+    async def async_cancel_learn(self, session_id: str) -> dict:
+        """Stop a running learn/sweep session and tell the hub when possible."""
+        session = LEARNING_SESSIONS.get(session_id)
+        task = _LEARN_TASKS.get(session_id)
+        if session is None and task is None:
+            return _err(f"Session {session_id} not found or expired")
+        if session is not None and session.status not in ("completed", "error", "timeout"):
+            session.update_status("cancelled", error_message="Learning cancelled")
+        if task is not None and not task.done():
+            task.cancel()
+        self._record_test_event("learn", "session_cancelled", session_id=session_id)
+        return _ok("Learning cancelled", session_id=session_id)
 
     async def async_check_learned_command(self, session_id: str, device_type: str) -> dict:
         """Poll the status of an existing learning session."""

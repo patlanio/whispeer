@@ -216,6 +216,16 @@ class Zigbee2MqttLearnProvider(LearnProvider):
             self._record_test_event(
                 "learn_completed", session_id=session.session_id, code_length=len(code)
             )
+        except asyncio.CancelledError:
+            # Stopped from the panel: take the emitter out of learning mode.
+            session.update_status("cancelled", error_message="Learning cancelled")
+            try:
+                await self._publish(
+                    self._hass, f"{topic}/set", json.dumps({"learn_ir_code": "OFF"})
+                )
+            except Exception:  # noqa: BLE001 - best effort
+                _LOGGER.debug("Could not stop learning on %s", topic)
+            raise
         except asyncio.TimeoutError:
             session.update_status("timeout", error_message="No code received within timeout")
             self._record_test_event("learn_timeout", session_id=session.session_id)

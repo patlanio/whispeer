@@ -222,6 +222,7 @@ def async_setup_websocket(hass: HomeAssistant) -> None:
             connection.send_error(msg["id"], "not_found", "Whispeer not initialized")
             return
         result = await api.async_sync_devices(msg["devices"])
+
         connection.send_result(msg["id"], result)
 
     @websocket_api.websocket_command({
@@ -664,6 +665,22 @@ def async_setup_websocket(hass: HomeAssistant) -> None:
             )
 
     @websocket_api.websocket_command({
+        vol.Required("type"): "whispeer/cancel_learn",
+        vol.Required("session_id"): str,
+    })
+    @websocket_api.async_response
+    async def ws_cancel_learn(
+        hass: HomeAssistant,
+        connection: websocket_api.ActiveConnection,
+        msg: dict,
+    ) -> None:
+        api = _get_api(hass)
+        if not api:
+            connection.send_error(msg["id"], "not_found", "Whispeer not initialized")
+            return
+        connection.send_result(msg["id"], await api.async_cancel_learn(msg["session_id"]))
+
+    @websocket_api.websocket_command({
         vol.Required("type"): "whispeer/find_frequency",
         vol.Required("entity_id"): str,
     })
@@ -1047,6 +1064,7 @@ def async_setup_websocket(hass: HomeAssistant) -> None:
         ws_ble_scan,
         ws_ble_emit,
         ws_prepare_to_learn,
+        ws_cancel_learn,
         ws_find_frequency,
         ws_get_entity_states,
         ws_domain_action,
@@ -1077,7 +1095,7 @@ async def _watch_learn_session(
         current_phase = getattr(session, "phase", "")
 
         if current_status == last_status and current_phase == last_phase:
-            if current_status in ("completed", "error", "timeout"):
+            if current_status in ("completed", "error", "timeout", "cancelled"):
                 break
             continue
 
@@ -1098,7 +1116,7 @@ async def _watch_learn_session(
             hass.bus.async_fire("whispeer_learn_update", event_data)
             break
 
-        if current_status in ("error", "timeout"):
+        if current_status in ("error", "timeout", "cancelled"):
             event_data["message"] = getattr(
                 session, "error_message", "Learning failed"
             )
@@ -1122,7 +1140,7 @@ async def _watch_frequency_session(
 
         current_status = session.status
         if current_status == last_status:
-            if current_status in ("completed", "error", "timeout"):
+            if current_status in ("completed", "error", "timeout", "cancelled"):
                 break
             continue
 
@@ -1140,7 +1158,7 @@ async def _watch_frequency_session(
             hass.bus.async_fire("whispeer_frequency_update", event_data)
             break
 
-        if current_status in ("error", "timeout"):
+        if current_status in ("error", "timeout", "cancelled"):
             event_data["message"] = getattr(
                 session, "error_message", "Frequency sweep failed"
             )

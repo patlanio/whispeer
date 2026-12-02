@@ -833,6 +833,45 @@ def describe_whispeer_rspec():
             assert "Duplicate Names Check" not in [item["name"] for item in devices]
 
         @scenario(
+            "device_modal.stop_learn_button",
+            "Shows a Stop button while learning; clicking it cancels the backend session and restores the Learn button.",
+        )
+        def it_stops_learning_with_stop_button(prepared_suite):
+            remaining = prepared_suite.call_ws("whispeer/test/get_state")["config"]["learn"]["queue"]
+            slow_learn = {
+                "match": {"device_type": "ir", "entity_id": IR_INTERFACE["entity_id"]},
+                "transitions": [
+                    {"status": "learning", "phase": "capturing", "delay": 0},
+                    {"status": "completed", "phase": "completed", "command_data": "late_code", "delay": 20},
+                ],
+            }
+            prepared_suite.call_ws(
+                "whispeer/test/configure",
+                config={"learn": {"replace": True, "queue": [slow_learn, *remaining]}},
+            )
+            _open_panel(prepared_suite)
+            modal = prepared_suite.panel.open_add_device_modal()
+            modal.fill_name("Stop Learn Check")
+            modal.select_domain("default")
+            modal.select_type("ir")
+            modal.wait_for_interface(IR_INTERFACE["label"])
+            modal.select_first_interface()
+            modal.set_command_name(0, "stop check")
+            modal._start_command_learn(0)
+            stop_button = modal.command_container(0).get_by_test_id("stop-learn-button")
+            stop_button.wait_for(state="visible", timeout=prepared_suite.settings.timeout_ms)
+            stop_button.click()
+            stop_button.wait_for(state="detached", timeout=prepared_suite.settings.timeout_ms)
+
+            learn_button = modal.command_container(0).get_by_test_id("learn-command-button")
+            assert learn_button.inner_text().strip() == "Learn"
+            assert learn_button.is_enabled()
+            assert modal.command_container(0).locator('[data-field="code"]').input_value() == ""
+            sessions = prepared_suite.call_ws("whispeer/test/get_state")["learning_sessions"]
+            assert sessions and sessions[-1]["status"] == "cancelled"
+            modal.cancel()
+
+        @scenario(
             "device_modal.type_conditionals.ble",
             "Selects BLE type and verifies available HCI BLE interfaces are listed in the modal.",
         )

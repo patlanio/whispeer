@@ -2186,6 +2186,7 @@ class DeviceManager extends Component {
   closeDeviceModal() {
     this._cancelClimateLearn();
     this.stopFastLearn();
+    this.cancelActiveLearn();
     this._typeChangeVersion++;
     if (this.deviceModal) {
       this.deviceModal.close();
@@ -2341,6 +2342,9 @@ class DeviceManager extends Component {
       originalButton.disabled = true;
       originalButton.textContent = 'Preparing';
     }
+    this._learnCancelRequested = false;
+    this._activeLearnSessionId = null;
+    const stopButton = this._showLearnStopButton(originalButton);
 
     let learningToast = null;
     let learned = false;
@@ -2368,6 +2372,9 @@ class DeviceManager extends Component {
         this._activeLearnToast = learningToast;
 
         const detectedFrequency = await this._runFrequencySweep(entityId);
+        if (this._learnCancelRequested) {
+          throw Object.assign(new Error('cancelled'), { _learnCancelled: true });
+        }
 
         if (learningToast) { learningToast.close(); learningToast = null; }
         this._setDetectedFrequency(detectedFrequency);
@@ -2389,6 +2396,11 @@ class DeviceManager extends Component {
       }
 
       const sessionId = prepareResult.session_id;
+      this._activeLearnSessionId = sessionId;
+      if (this._learnCancelRequested) {
+        this._sendCancelLearn(sessionId);
+        throw Object.assign(new Error('cancelled'), { _learnCancelled: true });
+      }
       let deviceReady = false;
       let currentPhase = 'capturing';
 
@@ -2465,12 +2477,19 @@ class DeviceManager extends Component {
         if (learningToast) { learningToast.close(); learningToast = null; }
         return false;
       }
+      if (error?._learnCancelled) {
+        if (learningToast) { learningToast.close(); learningToast = null; }
+        Notification.info('Learning stopped');
+        return false;
+      }
       console.error('Learn command error:', error);
       if (learningToast) { learningToast.close(); learningToast = null; }
       Notification.error(`Failed to learn command: ${error.message}`);
       return false;
     } finally {
       this._activeLearnReject = null;
+      this._activeLearnSessionId = null;
+      stopButton?.remove();
       if (this._activeLearnToast === learningToast) this._activeLearnToast = null;
       if (originalButton) {
         originalButton.disabled = false;
@@ -2493,7 +2512,39 @@ class DeviceManager extends Component {
     }
   }
 
+  _showLearnStopButton(learnButton) {
+    if (!learnButton) return null;
+    const stopButton = document.createElement('button');
+    stopButton.type = 'button';
+    stopButton.className = 'command-inline-btn stop';
+    stopButton.dataset.testid = 'stop-learn-button';
+    stopButton.textContent = 'Stop';
+    stopButton.addEventListener('click', () => this.cancelActiveLearn());
+    learnButton.insertAdjacentElement('afterend', stopButton);
+    return stopButton;
+  }
+
+  _sendCancelLearn(sessionId) {
+    WSManager.call('whispeer/cancel_learn', { session_id: sessionId }).catch(error => {
+      console.warn('Failed to cancel learn session:', error);
+    });
+  }
+
+  /** Stop the running learn (single or fast learn): backend, toast and promise. */
+  cancelActiveLearn() {
+    this._learnCancelRequested = true;
+    if (this._activeLearnSessionId) {
+      this._sendCancelLearn(this._activeLearnSessionId);
+    }
+    this._activeLearnToast?.close();
+    this._activeLearnToast = null;
+    const reject = this._activeLearnReject;
+    this._activeLearnReject = null;
+    if (reject) reject(Object.assign(new Error('cancelled'), { _learnCancelled: true }));
+  }
+
   stopFastLearn() {
+    if (this._fastLearning) this.cancelActiveLearn();
     this._fastLearnStop = true;
     this._fastLearning = false;
     const btn = document.getElementById('fastLearnBtn');
