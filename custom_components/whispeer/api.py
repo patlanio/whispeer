@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import uuid
 from typing import Any, Dict, Optional
 
@@ -53,6 +54,12 @@ def _pick_learn_provider(device_type: str, manufacturer: str, hass) -> LearnProv
 
     return HassLearnProvider(hass)
 
+
+
+# Hubs blink to confirm a learned code and ignore a new learn request while
+# they do (~1.5-2 s). Nothing reports that state, so wait it out per hub.
+LEARN_COOLDOWN_SECONDS = 2.0
+_LAST_LEARN_END: Dict[str, float] = {}
 
 
 def _ok(message: str, **extra: Any) -> dict:
@@ -574,9 +581,13 @@ class WhispeerApiClient:
                 )
             )
         elif zigbee:
-            asyncio.ensure_future(provider.start(session, emitter))
+            asyncio.ensure_future(
+                self._run_learn_session(entity_id, session, provider.start(session, emitter))
+            )
         else:
-            asyncio.ensure_future(provider.start(session))
+            asyncio.ensure_future(
+                self._run_learn_session(entity_id, session, provider.start(session))
+            )
 
         return _ok(
             f"Learning session started on {entity_id}",
@@ -584,6 +595,25 @@ class WhispeerApiClient:
             device_type=device_type,
             entity_id=entity_id,
         )
+
+    async def _run_learn_session(self, hub_id: str, session: LearnSession, learn) -> None:
+        """Run a provider learn coroutine after the hub's confirmation blink."""
+        remaining = (
+            _LAST_LEARN_END.get(hub_id, 0.0) + LEARN_COOLDOWN_SECONDS - time.monotonic()
+        )
+        if remaining > 0:
+            self._record_test_event(
+                "learn",
+                "cooldown_wait",
+                session_id=session.session_id,
+                entity_id=hub_id,
+                seconds=round(remaining, 2),
+            )
+            await asyncio.sleep(remaining)
+        try:
+            await learn
+        finally:
+            _LAST_LEARN_END[hub_id] = time.monotonic()
 
     async def async_find_frequency(
         self,
