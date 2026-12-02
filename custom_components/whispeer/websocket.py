@@ -84,6 +84,27 @@ def _build_test_state(hass: HomeAssistant) -> dict[str, Any]:
     return state
 
 
+def _remove_stale_entities(
+    hass: HomeAssistant, entry_id: str, device_ids: list[str]
+) -> int:
+    """Remove registry entries of edited devices that were not re-created.
+
+    After a reload every current command/option has a live entity again, so
+    an enabled entry without state belongs to a removed command or option.
+    """
+    registry = er.async_get(hass)
+    prefixes = tuple(f"whispeer_{device_id}_" for device_id in device_ids)
+    removed = 0
+    for entry in er.async_entries_for_config_entry(registry, entry_id):
+        if entry.disabled_by or not (entry.unique_id or "").startswith(prefixes):
+            continue
+        state = hass.states.get(entry.entity_id)
+        if state is None or state.attributes.get("restored"):
+            registry.async_remove(entry.entity_id)
+            removed += 1
+    return removed
+
+
 async def _async_clear_whispeer_registry_entries(
     hass: HomeAssistant,
     entry_id: str | None = None,
@@ -223,6 +244,20 @@ def async_setup_websocket(hass: HomeAssistant) -> None:
             return
         result = await api.async_sync_devices(msg["devices"])
 
+        # Existing entities keep the options they were created with; reload so
+        # edited devices get fresh entities, then drop ones that no longer exist.
+        changed_ids = result.get("changed_ids") or []
+        entry_id, _coordinator = _get_coordinator(hass)
+        if changed_ids and entry_id:
+            try:
+                await hass.config_entries.async_reload(entry_id)
+                result["removed_entities"] = _remove_stale_entities(
+                    hass, entry_id, changed_ids
+                )
+            except Exception as reload_err:  # noqa: BLE001
+                _LOGGER.error(
+                    "Failed to refresh entities after editing %s: %s", changed_ids, reload_err
+                )
         connection.send_result(msg["id"], result)
 
     @websocket_api.websocket_command({

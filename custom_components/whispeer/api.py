@@ -69,6 +69,14 @@ def _track_learn_task(session_id: str, task: asyncio.Future) -> None:
     task.add_done_callback(lambda _task: _LEARN_TASKS.pop(session_id, None))
 
 
+# Device fields that shape its Home Assistant entities.
+_ENTITY_FIELDS = ("name", "type", "domain", "commands", "config", "table", "emitter")
+
+
+def _entities_changed(before: dict, after: dict) -> bool:
+    return any(before.get(field) != after.get(field) for field in _ENTITY_FIELDS)
+
+
 def _ok(message: str, **extra: Any) -> dict:
     return {"status": "success", "message": message, **extra}
 
@@ -248,6 +256,10 @@ class WhispeerApiClient:
         await self._save_devices(merged)
 
         new_ids = set(merged.keys()) - set(current.keys())
+        changed_ids = sorted(
+            did for did in merged
+            if did in current and _entities_changed(current[did], merged[did])
+        )
         for did in new_ids:
             async_dispatcher_send(
                 self._hass, SIGNAL_WHISPEER_NEW_DEVICE, {"id": did, **merged[did]}
@@ -270,6 +282,7 @@ class WhispeerApiClient:
             device_count=len(devices),
             merged_count=len(merged),
             replace=replace,
+            changed_ids=changed_ids,
         )
 
     async def async_clear_devices(self) -> dict:
