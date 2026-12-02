@@ -193,3 +193,65 @@ def test_cancel_learn_stops_zigbee2mqtt_session(
     assert session["status"] == "cancelled", session
     assert not session["command_data"]
 
+
+@pytest.mark.integration
+@pytest.mark.whispeer_title(
+    "Editing a device refreshes its select options, adds/removes per-option buttons, and option buttons update the select."
+)
+def test_device_edit_refreshes_option_entities(whispeer_test_harness) -> None:
+    import time
+
+    whispeer_test_harness(
+        "whispeer/test/configure",
+        config={"send_command": {"enabled": True, "success": True}},
+    )
+    device = {
+        "name": "Entity Sync Check",
+        "type": "ir",
+        "domain": "default",
+        "commands": {"mode": {"type": "options", "values": {"1": "c1", "2": "c2"}}},
+    }
+    device_id = whispeer_test_harness("whispeer/add_device", device=device)["id"]
+
+    def entities() -> dict[str, str]:
+        entries = whispeer_test_harness("config/entity_registry/list")
+        prefix = f"whispeer_{device_id}_"
+        return {
+            entry["unique_id"][len(prefix):]: entry["entity_id"]
+            for entry in entries
+            if (entry.get("unique_id") or "").startswith(prefix)
+        }
+
+    def state(entity_id: str) -> dict:
+        states = whispeer_test_harness("get_states")
+        return next((item for item in states if item["entity_id"] == entity_id), {})
+
+    def wait_for(predicate, message: str) -> None:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(0.3)
+        raise AssertionError(message)
+
+    try:
+        wait_for(lambda: {"mode", "mode_1", "mode_2"} <= set(entities()), "initial entities missing")
+
+        edited = {**device, "id": device_id}
+        edited["commands"] = {"mode": {"type": "options", "values": {"1": "c1", "3": "c3"}}}
+        synced = whispeer_test_harness("whispeer/sync_devices", devices={device_id: edited})
+        assert device_id in synced["changed_ids"], synced
+
+        current = entities()
+        assert "mode_3" in current and "mode_2" not in current, current
+        assert state(current["mode"]).get("attributes", {}).get("options") == ["1", "3"]
+
+        whispeer_test_harness(
+            "call_service",
+            domain="button",
+            service="press",
+            service_data={"entity_id": current["mode_3"]},
+        )
+        wait_for(lambda: state(current["mode"]).get("state") == "3", "select did not follow the button")
+    finally:
+        whispeer_test_harness("whispeer/remove_device", device_id=device_id)

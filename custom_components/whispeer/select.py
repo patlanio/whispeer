@@ -28,6 +28,7 @@ from .const import (
     DOMAIN,
     SIGNAL_WHISPEER_DATA_UPDATED,
     SIGNAL_WHISPEER_NEW_DEVICE,
+    SIGNAL_WHISPEER_OPTION_PRESSED,
 )
 from .entity import WhispeerBaseEntity
 
@@ -163,6 +164,7 @@ class WhispeerSelect(WhispeerBaseEntity, SelectEntity):
         if last is not None and last.state in self._attr_options:
             self._attr_current_option = last.state
             self.async_write_ha_state()
+        _follow_option_buttons(self)
 
     async def async_select_option(self, option: str) -> None:
         """Send the code for the selected option and update state optimistically."""
@@ -206,6 +208,7 @@ class WhispeerGroupSelect(WhispeerBaseEntity, SelectEntity):
         if last is not None and last.state in self._attr_options:
             self._attr_current_option = last.state
             self.async_write_ha_state()
+        _follow_option_buttons(self)
 
     async def async_select_option(self, option: str) -> None:
         code = self._command_cfg.get("values", {}).get(option, "")
@@ -220,6 +223,24 @@ class WhispeerGroupSelect(WhispeerBaseEntity, SelectEntity):
             "state": option,
             "type": "select",
         })
+
+
+def _follow_option_buttons(entity: Any) -> None:
+    """Reflect presses of the per-option buttons in this select's state."""
+
+    @callback
+    def _on_option_pressed(device_id: str, command_name: str, option_key: str) -> None:
+        if (
+            device_id == entity._device_data["id"]
+            and command_name == entity._command_name
+            and option_key in entity._attr_options
+        ):
+            entity._attr_current_option = option_key
+            entity.async_write_ha_state()
+
+    entity.async_on_remove(
+        async_dispatcher_connect(entity.hass, SIGNAL_WHISPEER_OPTION_PRESSED, _on_option_pressed)
+    )
 
 
 def _extract_fan_speed_options(device: dict[str, Any]) -> list[str]:

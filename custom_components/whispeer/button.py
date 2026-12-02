@@ -7,21 +7,30 @@ from typing import Any
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from homeassistant.helpers.dispatcher import (
+    async_dispatcher_connect,
+    async_dispatcher_send,
+)
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
     CMD_TYPE_BUTTON,
     CMD_TYPE_GROUP,
+    CMD_TYPE_NUMERIC,
+    CMD_TYPE_OPTIONS,
     DEVICE_DOMAIN_LIGHT,
     DEVICE_DOMAIN_MEDIA_PLAYER,
     DOMAIN,
     SIGNAL_WHISPEER_DATA_UPDATED,
     SIGNAL_WHISPEER_NEW_DEVICE,
+    SIGNAL_WHISPEER_OPTION_PRESSED,
 )
 from .entity import WhispeerBaseEntity
 
 _LOGGER = logging.getLogger(__name__)
+
+# Command types whose options are each exposed as their own button.
+_OPTION_BUTTON_TYPES = {CMD_TYPE_GROUP, CMD_TYPE_OPTIONS, CMD_TYPE_NUMERIC}
 
 _DOMAIN_BUTTON_COMMANDS: dict[str, tuple[str, ...]] = {
     DEVICE_DOMAIN_LIGHT: ("brighten", "dim", "colder", "warmer", "night"),
@@ -59,7 +68,7 @@ async def async_setup_entry(
                 if uid not in registered:
                     result.append(WhispeerButton(device, cmd_name, cmd_cfg, api))
                     registered.add(uid)
-            elif cmd_type == CMD_TYPE_GROUP:
+            elif cmd_type in _OPTION_BUTTON_TYPES:
                 for option_key, option_code in (cmd_cfg.get("values") or {}).items():
                     uid = f"whispeer_{device['id']}_{cmd_name}_{option_key}"
                     if uid not in registered:
@@ -146,10 +155,10 @@ class WhispeerButton(WhispeerBaseEntity, ButtonEntity):
 
 
 class WhispeerGroupButton(WhispeerBaseEntity, ButtonEntity):
-    """One ButtonEntity representing a single option inside a 'group' command.
+    """One ButtonEntity for a single option of a group, options or numeric command.
 
-    A 'group' command groups multiple IR/RF codes visually in the panel.
-    Each option is exposed as an independent ButtonEntity in Home Assistant.
+    Lets a dashboard jump straight to one option ("mode 8") and keeps the
+    command's select/number entity in sync through SIGNAL_WHISPEER_OPTION_PRESSED.
     """
 
     def __init__(
@@ -177,6 +186,13 @@ class WhispeerGroupButton(WhispeerBaseEntity, ButtonEntity):
         """Send the code for this option."""
         if self._option_code:
             await self._async_send_code(self._option_code)
+        async_dispatcher_send(
+            self.hass,
+            SIGNAL_WHISPEER_OPTION_PRESSED,
+            self._device_data["id"],
+            self._command_name,
+            str(self._option_key),
+        )
         self.hass.bus.async_fire("whispeer_state_update", {
             "entity_id": self.entity_id,
             "device_id": self._device_data["id"],

@@ -12,6 +12,8 @@ ICON = "mdi:remote"
 
 SIGNAL_WHISPEER_NEW_DEVICE = f"{DOMAIN}_new_device"
 SIGNAL_WHISPEER_DATA_UPDATED = f"{DOMAIN}_data_updated"
+# (device_id, command_name, option_key) when a per-option button is pressed
+SIGNAL_WHISPEER_OPTION_PRESSED = f"{DOMAIN}_option_pressed"
 TEST_HARNESS_KEY = "_test_harness"
 WHISPEER_TEST_MODE_ENV = "WHISPEER_TEST_MODE"
 

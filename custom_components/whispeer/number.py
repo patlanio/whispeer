@@ -17,6 +17,7 @@ from .const import (
     DOMAIN,
     SIGNAL_WHISPEER_DATA_UPDATED,
     SIGNAL_WHISPEER_NEW_DEVICE,
+    SIGNAL_WHISPEER_OPTION_PRESSED,
 )
 from .entity import WhispeerBaseEntity
 
@@ -121,6 +122,22 @@ class WhispeerNumber(WhispeerBaseEntity, NumberEntity):
             except (TypeError, ValueError):
                 pass
             self.async_write_ha_state()
+
+        @callback
+        def _on_option_pressed(device_id: str, command_name: str, option_key: str) -> None:
+            if device_id != self._device_data["id"] or command_name != self._command_name:
+                return
+            try:
+                self._attr_native_value = float(option_key)
+            except ValueError:
+                return
+            self.async_write_ha_state()
+
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass, SIGNAL_WHISPEER_OPTION_PRESSED, _on_option_pressed
+            )
+        )
 
     async def async_set_native_value(self, value: float) -> None:
         """Send the code for the selected numeric level."""
