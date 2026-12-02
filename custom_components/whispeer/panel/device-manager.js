@@ -1635,6 +1635,13 @@ class DeviceManager extends Component {
     this.stopFastLearn();
     this.saveAllInlineCommands();
 
+    const formDomain = e.target.querySelector('[name="domain"]')?.value || 'default';
+    const unsavedProblem = formDomain === 'default' ? this._findUnsavedCommandRows() : null;
+    if (unsavedProblem) {
+      Notification.error(unsavedProblem);
+      return;
+    }
+
     const formData = new FormData(e.target);
     const deviceData = Object.fromEntries(formData.entries());
     deviceData.commands = this.tempCommands;
@@ -1729,6 +1736,43 @@ class DeviceManager extends Component {
     this.closeDeviceModal();
     this.renderDevices();
     Utils.events.emit('deviceUpdated');
+  }
+
+  /** Return an error message when a filled command row was not saved. */
+  _findUnsavedCommandRows() {
+    const containers = document.querySelectorAll('#commandsList .command-container');
+    const seen = new Map();
+    const missing = [];
+    let unnamed = 0;
+
+    containers.forEach(container => {
+      const name = container.querySelector('.command-inline-input.name')?.value.trim() || '';
+      const type = container.querySelector('.command-inline-select')?.value || '';
+      const hasContent = Array.from(
+        container.querySelectorAll('[data-field], [data-option-value]')
+      ).some(input => input.value.trim());
+
+      if (!name) {
+        if (hasContent) unnamed += 1;
+        return;
+      }
+      seen.set(name, (seen.get(name) || 0) + 1);
+      if (hasContent && this.tempCommands[name]?.type !== type) {
+        missing.push(name);
+      }
+    });
+
+    const duplicates = [...seen].filter(([, count]) => count > 1).map(([name]) => name);
+    if (duplicates.length) {
+      return `Command names must be unique: ${duplicates.join(', ')}`;
+    }
+    if (unnamed) {
+      return `${unnamed} command(s) with codes have no name`;
+    }
+    if (missing.length) {
+      return `Could not save: ${missing.join(', ')}. Check their codes and options.`;
+    }
+    return null;
   }
 
   saveAllInlineCommands() {

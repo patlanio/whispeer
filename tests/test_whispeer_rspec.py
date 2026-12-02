@@ -808,6 +808,31 @@ def describe_whispeer_rspec():
                 prepared_suite.call_ws("whispeer/remove_device", device_id=device["id"])
 
         @scenario(
+            "device_modal.blocks_duplicate_command_names",
+            "Refuses to save when two command rows share a name, keeping the modal open instead of dropping one.",
+        )
+        def it_blocks_duplicate_command_names(prepared_suite):
+            _open_panel(prepared_suite)
+            modal = prepared_suite.panel.open_add_device_modal()
+            modal.fill_name("Duplicate Names Check")
+            modal.select_domain("default")
+            modal.select_type("ir")
+            modal.wait_for_interface(IR_INTERFACE["label"])
+            modal.select_first_interface()
+            modal.add_command_rows(2)
+            for index in (0, 1):
+                modal.set_command_name(index, "dup")
+                modal.command_container(index).locator('[data-field="code"]').fill(f"dup_code_{index}")
+            modal.save()
+            modal.page.get_by_text("Command names must be unique: dup").wait_for(
+                state="visible", timeout=prepared_suite.settings.timeout_ms
+            )
+            assert modal.page.get_by_test_id("device-form").is_visible()
+            modal.cancel()
+            devices = prepared_suite.call_ws("whispeer/get_devices")["devices"]
+            assert "Duplicate Names Check" not in [item["name"] for item in devices]
+
+        @scenario(
             "device_modal.type_conditionals.ble",
             "Selects BLE type and verifies available HCI BLE interfaces are listed in the modal.",
         )
