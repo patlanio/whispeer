@@ -876,7 +876,9 @@ class DeviceManager extends Component {
 
   openAddDeviceModal() {
     this.currentDevice = null;
-    this.tempCommands = this.createSampleCommands();
+    // The sample row is rendered as a placeholder by renderCommandsList();
+    // keeping it out of tempCommands stops it from being saved untouched.
+    this.tempCommands = {};
     this._climateData = null;
     this.showDeviceModal('Add Device', {});
   }
@@ -2078,14 +2080,20 @@ class DeviceManager extends Component {
     
     const nameInput = form.querySelector('.command-inline-input.name');
     const name = nameInput.value;
-    
-    let commandData = { name, type };
-    if (name && this.tempCommands[name]) {
-      commandData = { ...this.tempCommands[name], name, type };
-    }
-    
-    const newForm = this.createInlineCommandForm(commandData, !!this.tempCommands[name]);
-    container.outerHTML = newForm;
+    // Keep the link to the stored command even if it was renamed first;
+    // otherwise saving keeps the old command next to the renamed one.
+    const originalName = form.querySelector('.original-command-name')?.value || '';
+    const stored = this.tempCommands[originalName] || this.tempCommands[name];
+
+    const commandData = { ...(stored || {}), name: originalName || name, type };
+    const template = document.createElement('template');
+    template.innerHTML = this.createInlineCommandForm(
+      commandData,
+      Boolean(originalName) || Boolean(stored)
+    ).trim();
+    const newContainer = template.content.firstElementChild;
+    newContainer.querySelector('.command-inline-input.name').value = name;
+    container.replaceWith(newContainer);
   }
 
   addOptionField(button, type) {

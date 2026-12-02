@@ -773,6 +773,41 @@ def describe_whispeer_rspec():
                 modal.cancel()
 
         @scenario(
+            "device_modal.sample_row_rename_then_type_change",
+            "Renames the sample row, then changes its type, and saves only the renamed command (no leftover 'favorite preset').",
+        )
+        def it_saves_renamed_sample_row_without_favorite_preset(prepared_suite):
+            device_name = "Sample Row Check"
+            _open_panel(prepared_suite)
+            modal = prepared_suite.panel.open_add_device_modal()
+            modal.fill_name(device_name)
+            modal.select_domain("default")
+            modal.select_type("ir")
+            modal.wait_for_interface(IR_INTERFACE["label"])
+            modal.select_first_interface()
+            modal.set_command_name(0, "volume")
+            modal.command_container(0).get_by_test_id("command-type-select").select_option("numeric")
+            modal.ensure_option_count(0, 2)
+            for option_index, key in enumerate(("1", "2")):
+                field = modal.command_container(0).locator(".option-field").nth(option_index)
+                field.locator("[data-option-key]").fill(key)
+                field.locator("[data-option-value]").fill(f"volume_{key}_code")
+            modal.save()
+            prepared_suite.panel.wait_for_device_card(device_name)
+
+            devices = prepared_suite.call_ws("whispeer/get_devices")["devices"]
+            device = next(item for item in devices if item["name"] == device_name)
+            try:
+                assert list(device["commands"]) == ["volume"]
+                assert device["commands"]["volume"]["type"] == "numeric"
+                assert device["commands"]["volume"]["values"] == {
+                    "1": "volume_1_code",
+                    "2": "volume_2_code",
+                }
+            finally:
+                prepared_suite.call_ws("whispeer/remove_device", device_id=device["id"])
+
+        @scenario(
             "device_modal.type_conditionals.ble",
             "Selects BLE type and verifies available HCI BLE interfaces are listed in the modal.",
         )
